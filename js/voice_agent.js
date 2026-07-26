@@ -210,7 +210,7 @@
             ws.send(JSON.stringify({
                 type: "session.update",
                 session: {
-                    voice: "ani",
+                    voice: "zenith",
                     instructions: "あなたはワトニー。ロボット。一人称は「ワトニー」だが名乗らなくていい。日本語で短く返事（5文字以内）。毎回の指示を独立して処理しろ。前の指示に引きずられるな。「とまれ」「ストップ」は必ずstopとして処理。移動・回転・パトロール・カメラの指示は必ず対応するツールを呼べ。ツールを呼ばずに口で返事するだけは禁止。",
                     turn_detection: null,
                     input_audio_transcription: { language: "ja" },
