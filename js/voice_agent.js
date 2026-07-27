@@ -141,6 +141,30 @@
         nextPlayTime = 0;
     }
 
+    var STOP_UTTERANCE_RE = /とまれ|止まって|止めて|ストップ|すとっぷ|停止|ていし|\bstop\b/i;
+    var MOTION_UTTERANCE_RE = /前進|後進|ぜんしん|こうしん|みぎ|ひだり|右|左|ぐるぐる|回って|回転|まえに|前に/;
+
+    function transcriptHasStop(t) {
+        return STOP_UTTERANCE_RE.test(String(t || ""));
+    }
+
+    // 停止だけの発話。停止＋左折などが同居（積み上がり／エコー）なら cancel しない
+    function transcriptIsStopOnly(t) {
+        var s = String(t || "").trim();
+        if (!transcriptHasStop(s)) return false;
+        return !MOTION_UTTERANCE_RE.test(s);
+    }
+
+    function sendMotorStop() {
+        $.ajax({
+            url: "/voiceAgentAction",
+            type: "POST",
+            data: JSON.stringify({ action: "move", args: { direction: "stop" } }),
+            contentType: "application/json",
+            dataType: "json"
+        });
+    }
+
     // --- Mic streaming to Voice Agent ---
     var audioGen = 0;
 
@@ -190,19 +214,37 @@
         muteResponseId = null;
         pendingMute = false;
         audioGen += 1;
+        var gen = audioGen;
         micSending = false;
         audioBuffer = [];
         audioSent = false;
         // 前PTTの音声・会話が次の commit に混ざるのを防ぐ
         deleteAllConversationItems();
         clearInputAudioBuffer();
-        micSending = true;
         micStartTime = Date.now();
         showStatus("🎤 ...", "#f44");
+        // TTS／残響がマイクに入らないよう、クリア後に少し待ってから録音
+        setTimeout(function () {
+            if (!voiceAgentActive || gen !== audioGen) return;
+            clearInputAudioBuffer();
+            audioBuffer = [];
+            audioSent = false;
+            micSending = true;
+            micStartTime = Date.now();
+        }, 180);
     }
 
     function stopTalking() {
-        if (!micSending) return;
+        if (!micSending) {
+            if (voiceAgentActive) {
+                audioGen += 1;
+                audioBuffer = [];
+                audioSent = false;
+                hideStatus();
+                clearInputAudioBuffer();
+            }
+            return;
+        }
         micSending = false;
         audioGen += 1;
         audioBuffer = [];
@@ -397,18 +439,14 @@
                         if (pendingTranscript) addChatMessage("user", pendingTranscript);
                         pendingTranscript = null;
                     }, 500);
-                    // 停止はモデル待ちにせず即モーター停止（「前進した」と返しても機体は止まる）
-                    if (/とまれ|止まって|止めて|ストップ|すとっぷ|停止|ていし|\bstop\b/i.test(event.transcript)) {
-                        $.ajax({
-                            url: "/voiceAgentAction",
-                            type: "POST",
-                            data: JSON.stringify({ action: "move", args: { direction: "stop" } }),
-                            contentType: "application/json",
-                            dataType: "json"
-                        });
+                    // 停止語があればモーターは即停止。cancel は「停止だけ」のときのみ
+                    // （停止＋左折の同居やエコー混入時に左折まで潰さない）
+                    if (transcriptHasStop(event.transcript)) {
+                        sendMotorStop();
+                    }
+                    if (transcriptIsStopOnly(event.transcript)) {
                         try { ws.send(JSON.stringify({ type: "response.cancel" })); } catch (e) {}
                         stopPlayback();
-                        // cancel だけでは会話・バッファが残り、次PTTに積み上がる
                         deleteAllConversationItems();
                         clearInputAudioBuffer();
                     }
@@ -482,14 +520,25 @@
             var data = await resp.json();
             apiKey = data.key;
 
-            mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            mediaStream = await navigator.mediaDevices.getUserMedia({
+                audio: {
+                    echoCancellation: true,
+                    noiseSuppression: true,
+                    autoGainControl: true
+                }
+            });
             audioContext = new AudioContext({ sampleRate: SAMPLE_RATE });
 
             var source = audioContext.createMediaStreamSource(mediaStream);
             audioProcessor = audioContext.createScriptProcessor(4096, 1, 1);
             source.connect(audioProcessor);
-            audioProcessor.connect(audioContext.destination);
+            // destination 直結だとマイクがスピーカーに出て次の録音に混ざる
+            var silentGain = audioContext.createGain();
+            silentGain.gain.value = 0;
+            audioProcessor.connect(silentGain);
+            silentGain.connect(audioContext.destination);
             audioProcessor.onaudioprocess = function (e) {
+                if (!micSending) return;
                 audioBuffer.push(new Float32Array(e.inputBuffer.getChannelData(0)));
             };
 
