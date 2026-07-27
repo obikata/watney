@@ -179,6 +179,8 @@
         stopPlayback();
         muteResponseId = null;
         pendingMute = false;
+        functionCallReceived = false;
+        if (fallbackTimer) { clearTimeout(fallbackTimer); fallbackTimer = null; }
         micSending = true;
         micStartTime = Date.now();
         audioBuffer = [];
@@ -211,18 +213,39 @@
                 type: "session.update",
                 session: {
                     voice: "zenith",
-                    instructions: "あなたはワトニー。ロボット。一人称は「ワトニー」だが名乗らなくていい。日本語で短く返事（5文字以内）。毎回の指示を独立して処理しろ。前の指示に引きずられるな。「とまれ」「ストップ」は必ずstopとして処理。移動・回転・パトロール・カメラの指示は必ず対応するツールを呼べ。ツールを呼ばずに口で返事するだけは禁止。",
+                    instructions: [
+                        "あなたはワトニー。ロボット。一人称は「ワトニー」だが名乗らなくていい。",
+                        "必ず日本語で短く返事（5文字以内）。ユーザーは日本語で話す。英語には切り替えない。",
+                        "毎回の指示を独立して処理しろ。前の指示に引きずられるな。",
+                        "音声認識は不正確なことがある。『全身』は『前進』、『投資』は『停止』の誤認識として扱え。",
+                        "前へ進む: 前進/ぜんしん/全身/前/まえ/すすめ/進め/行け/ゴー → move(direction=forward)。",
+                        "後ろへ下がる: 後進/こうしん/後退/こうたい/うしろ/後ろ/バック/下がれ/下がって → move(direction=backward)。",
+                        "右: みぎ/右/右折。左: ひだり/左/左折。※ライトは照明であり右ではない。",
+                        "停止: とまれ/ストップ/止まって/止めて/停止/投資 → move(direction=stop)。",
+                        "移動・回転・パトロール・カメラの指示は必ず対応するツールを呼べ。口で返事するだけの禁止。"
+                    ].join(""),
                     turn_detection: null,
-                    input_audio_transcription: { language: "ja" },
                     audio: {
-                        input: { format: { type: "audio/pcm", rate: SAMPLE_RATE } },
+                        input: {
+                            format: { type: "audio/pcm", rate: SAMPLE_RATE },
+                            transcription: {
+                                language_hint: "ja",
+                                keyterms: [
+                                    "前進", "ぜんしん", "全身", "すすめ", "進め", "前", "まえ", "行け",
+                                    "後進", "こうしん", "後退", "こうたい", "うしろ", "後ろ", "バック", "下がれ", "下がって",
+                                    "みぎ", "右", "右折", "ひだり", "左", "左折",
+                                    "とまれ", "ストップ", "停止", "止まって", "止めて",
+                                    "パトロール", "ぐるぐる", "回れ", "ワトニー"
+                                ]
+                            }
+                        },
                         output: { format: { type: "audio/pcm", rate: SAMPLE_RATE } }
                     },
                     tools: [
                         {
                             type: "function",
                             name: "move",
-                            description: "ローバー移動。「ぜんしん/全身/前/すすんで」=forward、「うしろ/バック」=backward、「みぎ」=right、「ひだり」=left、「とまれ/ストップ」=stop",
+                            description: "ローバー移動。forward=前進/ぜんしん/全身/前/すすめ/行け。backward=後進/後退/うしろ/バック/下がれ。right=みぎ/右/右折（ライトは不可）。left=ひだり/左/左折。stop=とまれ/ストップ/停止/投資。",
                             parameters: {
                                 type: "object",
                                 properties: {
@@ -289,6 +312,60 @@
     var pendingMute = false;
     var muteResponseId = null;
     var conversationItemIds = [];
+    var functionCallReceived = false;
+    var fallbackTimer = null;
+
+    // STT誤認識を含む移動コマンドのフォールバック辞書（長い語・特殊語を先に）
+    // 英語ASR誤認識: ぜんしん→Since など / 「右」が「ライト」に誤マッチしないよう注意
+    var TRANSCRIPT_FALLBACKS = [
+        { re: /パトロール停止|パトロールストップ|パトロールやめて|パトロール止めて|巡回やめて|巡回止めて/, action: "patrol", args: { action: "stop" } },
+        { re: /パトロール|ぱとろーる|巡回|見回り/, action: "patrol", args: { action: "start" } },
+        { re: /ぐるぐる|回って|回れ|まわって|まわれ|スピン|\bspin\b/, action: "spin", args: {} },
+        { re: /何が見える|前に何|見て|カメラ/, action: "look", args: { question: "何が見える？" } },
+        { re: /とまれ|止まって|止めて|ストップ|すとっぷ|停止|ていし|止まる|やめて|やめろ|投資|\bstop\b|\bhalt\b/, action: "move", args: { direction: "stop" } },
+        { re: /後進|こうしん|後退|こうたい|うしろ|後ろ|バック|ばっく|下がれ|さがれ|下がって|さがって|\breverse\b|\bback(?:ward)?\b/, action: "move", args: { direction: "backward" } },
+        // 「ライト」内の「右」にマッチしない
+        { re: /みぎ|右折|右[へにをっ]|(?<![ラら])右(?![トとィい])|\bright\b/, action: "move", args: { direction: "right" } },
+        { re: /ひだり|左折|左[へにをっ]|^左$|\bleft\b/, action: "move", args: { direction: "left" } },
+        { re: /ぜんしん|前進|全身|すすめ|進め|まえ|行け|いけ|行って|\bsince\b|\bzenshin\b|\bforward\b|ゴー|\bgo\b|前へ|前に進|^前$/, action: "move", args: { direction: "forward" } }
+    ];
+
+    function matchTranscriptFallback(transcript) {
+        if (!transcript) return null;
+        var t = transcript.toLowerCase().trim();
+        for (var i = 0; i < TRANSCRIPT_FALLBACKS.length; i++) {
+            if (TRANSCRIPT_FALLBACKS[i].re.test(t)) {
+                return { action: TRANSCRIPT_FALLBACKS[i].action, args: TRANSCRIPT_FALLBACKS[i].args };
+            }
+        }
+        return null;
+    }
+
+    function sendLocalAction(action, args) {
+        console.log("Transcript fallback action:", action, args);
+        $.ajax({
+            url: "/voiceAgentAction",
+            type: "POST",
+            data: JSON.stringify({ action: action, args: args || {} }),
+            contentType: "application/json",
+            dataType: "json"
+        });
+        showStatusTemp("▶ " + action + (args && args.direction ? " " + args.direction : ""), "#0f0", 1500);
+    }
+
+    function scheduleTranscriptFallback(transcript) {
+        if (fallbackTimer) clearTimeout(fallbackTimer);
+        // function call が来るのを少し待ち、来なければローカル実行
+        fallbackTimer = setTimeout(function () {
+            fallbackTimer = null;
+            if (functionCallReceived) return;
+            var matched = matchTranscriptFallback(transcript);
+            if (!matched) return;
+            // look は Vision が必要なのでフォールバックでは動かさない
+            if (matched.action === "look") return;
+            sendLocalAction(matched.action, matched.args);
+        }, 1200);
+    }
 
     function deleteAllConversationItems() {
         for (var i = 0; i < conversationItemIds.length; i++) {
@@ -316,6 +393,9 @@
         var isMuted = muteResponseId && event.response_id === muteResponseId;
 
         switch (event.type) {
+            case "session.updated":
+                console.log("Voice Agent session.updated", event.session && event.session.audio);
+                break;
             case "response.output_audio.delta":
                 if (!isMuted) playAudioDelta(event.delta);
                 break;
@@ -356,9 +436,13 @@
                         if (pendingTranscript) addChatMessage("user", pendingTranscript);
                         pendingTranscript = null;
                     }, 500);
+                    // モデルがツールを呼ばなかった場合のセーフティネット（全身→前進など）
+                    scheduleTranscriptFallback(event.transcript);
                 }
                 break;
             case "response.function_call_arguments.done":
+                functionCallReceived = true;
+                if (fallbackTimer) { clearTimeout(fallbackTimer); fallbackTimer = null; }
                 handleFunctionCall(event);
                 break;
             case "error":
