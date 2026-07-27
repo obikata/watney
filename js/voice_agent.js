@@ -143,16 +143,27 @@
 
     var STOP_UTTERANCE_RE = /とまれ|止まって|止めて|ストップ|すとっぷ|停止|ていし|\bstop\b/i;
     var MOTION_UTTERANCE_RE = /前進|後進|ぜんしん|こうしん|みぎ|ひだり|右|左|ぐるぐる|回って|回転|まえに|前に|後ろ|うしろ|下が/;
+    var LEADING_STOP_RE = /^(ストップ|すとっぷ|停止する|停止|とまれ|止まって|止めて|stop)[。．\.!！、,\s]*/i;
 
     function transcriptHasStop(t) {
         return STOP_UTTERANCE_RE.test(String(t || ""));
     }
 
-    // 停止だけの発話。停止＋動作が同居しているときは cancel しない
     function transcriptIsStopOnly(t) {
         var s = String(t || "").trim();
         if (!transcriptHasStop(s)) return false;
         return !MOTION_UTTERANCE_RE.test(s);
+    }
+
+    // 前PTTの停止語が先頭に残った積み上がりを除去
+    function stripLeadingStopPhrases(t) {
+        var s = String(t || "").trim();
+        var prev;
+        do {
+            prev = s;
+            s = s.replace(LEADING_STOP_RE, "").trim();
+        } while (s !== prev && s.length > 0);
+        return s;
     }
 
     function sendMotorStop() {
@@ -169,6 +180,30 @@
     var audioGen = 0;
     var connGen = 0;
     var talkArmed = false;
+    var recordSkipUntil = 0;
+    var awaitingTranscript = false;
+    var transcriptWaitTimer = null;
+    var INTENT_FALLBACK_MS = 1500;
+
+    function clearTranscriptWait() {
+        awaitingTranscript = false;
+        if (transcriptWaitTimer) {
+            clearTimeout(transcriptWaitTimer);
+            transcriptWaitTimer = null;
+        }
+    }
+
+    function createIntentResponse(extraInstructions) {
+        if (!ws) return;
+        var response = {};
+        if (extraInstructions) {
+            response.instructions = SESSION_INSTRUCTIONS + extraInstructions;
+        }
+        ws.send(JSON.stringify({
+            type: "response.create",
+            response: response
+        }));
+    }
 
     function startMicStream() {
         if (micInterval) return;
@@ -342,9 +377,11 @@
     function startTalking() {
         if (!voiceAgentActive) return;
         stopPlayback();
+        clearTranscriptWait();
         talkArmed = true;
         audioGen += 1;
-        // 接続待ち中もローカルに録音し、接続後に append する
+        // MediaStream のリングバッファに前発話が残ることがあるので先頭を捨てる
+        recordSkipUntil = Date.now() + 300;
         micSending = true;
         micStartTime = Date.now();
         audioBuffer = [];
@@ -352,7 +389,11 @@
         showStatus("🎤 ...", "#f44");
         hardResetRealtime(function () {
             if (!talkArmed || !voiceAgentActive) return;
+            recordSkipUntil = Date.now() + 200;
+            audioBuffer = [];
+            audioSent = false;
             micSending = true;
+            micStartTime = Date.now();
         });
     }
 
@@ -368,8 +409,16 @@
         hideStatus();
         var held = Date.now() - micStartTime;
         if (ws && audioSent && held >= MIN_TALK_MS) {
+            // 停止判定のため transcript を待ってから response.create
             ws.send(JSON.stringify({ type: "input_audio_buffer.commit" }));
-            ws.send(JSON.stringify({ type: "response.create" }));
+            awaitingTranscript = true;
+            if (transcriptWaitTimer) clearTimeout(transcriptWaitTimer);
+            transcriptWaitTimer = setTimeout(function () {
+                if (!awaitingTranscript) return;
+                awaitingTranscript = false;
+                transcriptWaitTimer = null;
+                createIntentResponse();
+            }, INTENT_FALLBACK_MS);
         } else if (ws) {
             try { ws.send(JSON.stringify({ type: "input_audio_buffer.clear" })); } catch (e) {}
             audioSent = false;
@@ -384,8 +433,6 @@
     }
 
     var watneyText = "";
-    var pendingTranscript = null;
-    var transcriptTimer = null;
     var pendingMute = false;
     var muteResponseId = null;
     var conversationItemIds = [];
@@ -456,23 +503,37 @@
                 }
                 break;
             case "conversation.item.input_audio_transcription.completed":
-                if (event.transcript) {
-                    pendingTranscript = event.transcript;
-                    if (transcriptTimer) clearTimeout(transcriptTimer);
-                    transcriptTimer = setTimeout(function () {
-                        if (pendingTranscript) addChatMessage("user", pendingTranscript);
-                        pendingTranscript = null;
-                    }, 500);
-                    // 停止語があればモーターは即停止。cancel は「停止だけ」のときのみ
-                    if (transcriptHasStop(event.transcript)) {
-                        sendMotorStop();
-                    }
-                    if (transcriptIsStopOnly(event.transcript)) {
-                        try { ws.send(JSON.stringify({ type: "response.cancel" })); } catch (e) {}
-                        stopPlayback();
-                        // 次の PTT で積み上がらないようセッションを捨てる
-                        hardResetRealtime();
-                    }
+                if (!event.transcript) break;
+                if (!awaitingTranscript) {
+                    console.log("Ignoring stale transcript:", event.transcript);
+                    break;
+                }
+                clearTranscriptWait();
+
+                var raw = event.transcript;
+                var cleaned = stripLeadingStopPhrases(raw);
+                var display = cleaned || raw;
+                addChatMessage("user", display);
+
+                // 停止だけ → モーター停止＋短い返事。LLMには渡さない
+                if (transcriptIsStopOnly(raw) || (!cleaned && transcriptHasStop(raw))) {
+                    sendMotorStop();
+                    addChatMessage("watney", "はい");
+                    hardResetRealtime();
+                    break;
+                }
+
+                // 先頭に停止語が残っていたらモーターだけ止めて、残りを意図として渡す
+                if (transcriptHasStop(raw) || cleaned !== raw) {
+                    sendMotorStop();
+                }
+
+                if (cleaned && cleaned !== raw) {
+                    createIntentResponse(
+                        "停止は済み。今の指示は「" + cleaned + "」だけ。stopツールは呼ぶな。短く復唱して実行せよ。"
+                    );
+                } else {
+                    createIntentResponse();
                 }
                 break;
             case "response.function_call_arguments.done":
@@ -562,6 +623,7 @@
             silentGain.connect(audioContext.destination);
             audioProcessor.onaudioprocess = function (e) {
                 if (!micSending) return;
+                if (Date.now() < recordSkipUntil) return;
                 audioBuffer.push(new Float32Array(e.inputBuffer.getChannelData(0)));
             };
 
@@ -577,6 +639,7 @@
         voiceAgentActive = false;
         talkArmed = false;
         micSending = false;
+        clearTranscriptWait();
         connGen += 1;
         stopMicStream();
         if (ws) {
