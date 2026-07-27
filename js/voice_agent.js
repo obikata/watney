@@ -23,7 +23,8 @@
     var GROK_RE = /グロック|ぐろっく|grok/i;
 
     var STOP_UTTERANCE_RE = /とまれ|止まって|止めて|ストップ|すとっぷ|停止|ていし|\bstop\b/i;
-    var MOTION_UTTERANCE_RE = /前進|後進|ぜんしん|こうしん|みぎ|ひだり|右|左|ぐるぐる|回って|回転|まえに|前に|後ろ|うしろ|下が/;
+    var MOTION_UTTERANCE_RE = /前進|後進|ぜんしん|こうしん|みぎ|ひだり|右|左|ぐるぐる|回って|回転|まえに|前に|後ろ|うしろ|下が|パトロール/;
+    var CAMERA_UTTERANCE_RE = /カメラ|見える|見て|みえる|みて/;
     var LEADING_STOP_RE = /^(?:ストップ|すとっぷ|停止する|とまれ|止まって|止めて|stop)[。．\.!！、,\s]+|^停止[。．\.!！、,\s]+/i;
 
     var activeAgentId = "watney";
@@ -173,6 +174,22 @@
         var s = String(t || "").trim();
         if (!transcriptHasStop(s)) return false;
         return !MOTION_UTTERANCE_RE.test(s);
+    }
+
+    function isMotionRequest(t) {
+        return MOTION_UTTERANCE_RE.test(String(t || "")) || transcriptHasStop(t);
+    }
+
+    function isCameraRequest(t) {
+        return CAMERA_UTTERANCE_RE.test(String(t || ""));
+    }
+
+    // 範囲外は定型一句（LLMに渡すとくどくなる）
+    function replyOutOfScope(agent, text) {
+        agent.cancelResponse();
+        agent.clearInputBuffer();
+        addChatMessage(agent.chatWho, text);
+        showStatusTemp(text, "#0f0", 1200);
     }
 
     function stripLeadingStopPhrases(t) {
@@ -463,7 +480,7 @@
                 "あなたはワトニー。移動担当のロボット。名乗らなくてよい。",
                 "必ず日本語で短く返事（一度だけ、5文字以内）。同じ文を繰り返すな。英語に切り替えない。",
                 "移動・曲がる・停止・ぐるぐる・パトロールだけを担当する。必ず対応ツールを呼べ。",
-                "カメラや雑談はグロックの担当。聞かれたら『グロックに聞いて』と一度だけ言え。",
+                "カメラや雑談はグロックの担当。",
                 "left/right は短く曲がる。spin はぐるぐるなど連続回転のみ。"
             ].join(""),
             tools: [
@@ -512,7 +529,7 @@
                 "あなたはグロック。雑談とカメラ担当。名乗らなくてよい。",
                 "日本語で自然に会話せよ。前の話の文脈を覚えて応答せよ。同じ文を繰り返すな。",
                 "見えるもの確認は look ツールを使え。",
-                "移動・停止・旋回はワトニーの担当。頼まれたら『移動はワトニーに言って』と一度だけ言え。自分では動かない。"
+                "移動・停止・旋回はワトニーの担当。自分では動かない。"
             ].join(""),
             tools: [
                 {
@@ -644,6 +661,12 @@
 
     function dispatchToAgent(agent, raw, cleaned) {
         if (agent.id === "watney") {
+            // カメラ依頼だけ → 定型一句
+            if (isCameraRequest(raw) && !isMotionRequest(raw)) {
+                replyOutOfScope(agent, "グロックに聞いて");
+                if (agent.resetEachTurn) agent.connect();
+                return;
+            }
             if (transcriptIsStopOnly(raw)) {
                 sendMotorStop();
                 addChatMessage("watney", "はい");
@@ -654,7 +677,6 @@
             }
             if (cleaned && cleaned !== raw && MOTION_UTTERANCE_RE.test(cleaned)) {
                 sendMotorStop();
-                // 音声ターンなら createResponse、テキスト転送後なら deliver 済み想定
                 if (listeningAgentId === "watney" && agent.ws) {
                     agent.createResponse(
                         "停止は済み。今の指示は「" + cleaned + "」だけ。stopツールは呼ぶな。短く復唱して実行せよ。"
@@ -673,7 +695,11 @@
             return;
         }
 
-        // Grok
+        // Grok: 移動依頼だけ → 定型一句
+        if (isMotionRequest(raw) && !isCameraRequest(raw)) {
+            replyOutOfScope(agent, "移動はワトニーに言って");
+            return;
+        }
         if (listeningAgentId === "grok") {
             agent.createResponse();
         } else {
