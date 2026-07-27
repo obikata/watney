@@ -380,8 +380,8 @@
         clearTranscriptWait();
         talkArmed = true;
         audioGen += 1;
-        // MediaStream のリングバッファに前発話が残ることがあるので先頭を捨てる
-        recordSkipUntil = Date.now() + 300;
+        // 前PTTのリングバッファ残留だけ短く捨てる（長く捨てると語頭が欠ける）
+        recordSkipUntil = Date.now() + 80;
         micSending = true;
         micStartTime = Date.now();
         audioBuffer = [];
@@ -389,11 +389,8 @@
         showStatus("🎤 ...", "#f44");
         hardResetRealtime(function () {
             if (!talkArmed || !voiceAgentActive) return;
-            recordSkipUntil = Date.now() + 200;
-            audioBuffer = [];
-            audioSent = false;
+            // 接続待ち中に録った音声は消さない（「停止します」→「しします」の原因だった）
             micSending = true;
-            micStartTime = Date.now();
         });
     }
 
