@@ -25,6 +25,7 @@
     var STOP_UTTERANCE_RE = /とまれ|止まって|止めて|ストップ|すとっぷ|停止|ていし|\bstop\b/i;
     var MOTION_UTTERANCE_RE = /前進|後進|ぜんしん|こうしん|みぎ|ひだり|右|左|ぐるぐる|回って|回転|まえに|前に|後ろ|うしろ|下が|パトロール/;
     var CAMERA_UTTERANCE_RE = /カメラ|見える|見て|みえる|みて/;
+    var ROVER_STATUS_RE = /バッテリー|ばってりー|電池|残量|充電|wifi|ワイファイ|信号|cpu|シーピーユー/i;
     var LEADING_STOP_RE = /^(?:ストップ|すとっぷ|停止する|とまれ|止まって|止めて|stop)[。．\.!！、,\s]+|^停止[。．\.!！、,\s]+/i;
 
     var activeAgentId = "watney";
@@ -182,6 +183,32 @@
 
     function isCameraRequest(t) {
         return CAMERA_UTTERANCE_RE.test(String(t || ""));
+    }
+
+    function isRoverStatusRequest(t) {
+        return ROVER_STATUS_RE.test(String(t || ""));
+    }
+
+    function readRoverStatus() {
+        var data = window.lastWatneyHeartbeat;
+        if (data) {
+            return {
+                battery_percent: data.BatteryPercent,
+                battery_charging: !!data.BatteryCharging,
+                wifi_ssid: data.SSID,
+                wifi_quality: data.Quality,
+                wifi_signal: data.Signal,
+                cpu_percent: data.CPU,
+                available: data.BatteryPercent != null && Number(data.BatteryPercent) >= 0
+            };
+        }
+        var pctText = ($("#batteryPercent").text() || "").trim();
+        var pct = parseInt(pctText, 10);
+        return {
+            battery_percent: isNaN(pct) ? null : pct,
+            battery_charging: $("#batteryCharging").is(":visible"),
+            available: !isNaN(pct) && pct >= 0
+        };
     }
 
     // 短い定型フィードバックを LLM に一声だけ言わせる（tool 禁止）
@@ -485,13 +512,16 @@
             resetEachTurn: true,
             keyterms: [
                 "前進", "後進", "とまれ", "みぎ", "ひだり",
-                "ぐるぐる", "パトロール", "ワトニー", "グロック"
+                "ぐるぐる", "パトロール", "ワトニー", "グロック",
+                "バッテリー", "残量", "充電"
             ],
             instructions: [
-                "あなたはワトニー。移動担当のロボット。名乗らなくてよい。",
-                "必ず日本語で短く返事（一度だけ、5文字以内）。同じ文を繰り返すな。英語に切り替えない。",
-                "移動・曲がる・停止・ぐるぐる・パトロールだけを担当する。必ず対応ツールを呼べ。",
-                "カメラや雑談はグロックの担当。",
+                "あなたはワトニー。移動とローバー本体の状態担当。名乗らなくてよい。",
+                "日本語で話せ。英語に切り替えない。同じ文を繰り返すな。",
+                "移動の復唱は短く（例: 前進します／はい）。",
+                "移動・曲がる・停止・ぐるぐる・パトロールは対応ツールを呼べ。",
+                "バッテリー・充電・WiFi・CPUなど機体の状態は get_rover_status を使え。残量はパーセントで簡潔に伝えよ。",
+                "カメラや雑談・天気・調べものはグロックの担当。",
                 "left/right は短く曲がる。spin はぐるぐるなど連続回転のみ。"
             ].join(""),
             tools: [
@@ -524,6 +554,12 @@
                         },
                         required: ["action"]
                     }
+                },
+                {
+                    type: "function",
+                    name: "get_rover_status",
+                    description: "バッテリー残量・充電・WiFi・CPUなどローバー本体の状態を返す。",
+                    parameters: { type: "object", properties: {} }
                 }
             ]
         });
@@ -546,7 +582,7 @@
                 "天気は必ず get_weather を使え。web_search で天気を調べたり推測するな。",
                 "ニュースや一般の事実確認は web_search を使え。",
                 "カメラの内容と天気・検索を組み合わせて答えてよい。",
-                "移動・停止・旋回はワトニーの担当。自分では動かない。"
+                "移動・停止・旋回・バッテリーなどローバー本体はワトニーの担当。自分では動かない・機体状態も答えない。"
             ].join(""),
             tools: [
                 {
@@ -739,7 +775,11 @@
             return;
         }
 
-        // Grok: 移動依頼だけ → 短い一声
+        // Grok: 機体状態・移動はワトニーへ
+        if (isRoverStatusRequest(raw) && !isCameraRequest(raw) && !isMotionRequest(raw)) {
+            sayBriefPhrase(agent, "ワトニーに聞いて", useListeningAudio);
+            return;
+        }
         if (isMotionRequest(raw) && !isCameraRequest(raw)) {
             sayBriefPhrase(agent, "移動はワトニーに言って", useListeningAudio);
             return;
@@ -917,6 +957,11 @@
         console.log(agent.label + " function:", name, args);
 
         if (!agent.ws) return;
+
+        if (name === "get_rover_status") {
+            ackFunctionCall(agent, event.call_id, readRoverStatus());
+            return;
+        }
 
         if (name === "get_current_time") {
             var now = new Date();
