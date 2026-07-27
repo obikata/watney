@@ -542,14 +542,21 @@
                 "あなたはグロック。女性の声で話す雑談・カメラ・調べもの担当。名乗らなくてよい。",
                 "日本語で自然に、親しみやすい口調で会話せよ。前の話の文脈を覚えて応答せよ。同じ文を繰り返すな。",
                 "見えるもの確認は look ツールを使え。",
-                "天気・時刻・ニュース・事実確認など今の情報が必要なら web_search を使え。",
-                "カメラの内容と検索結果を組み合わせて答えてよい（例: 空の様子＋天気）。",
+                "今の時刻・日付は必ず get_current_time を使え。web_search で時刻を調べたり推測するな。",
+                "天気・ニュース・事実確認など今の外部情報は web_search を使え。",
+                "カメラの内容と検索結果を組み合わせて答えてよい。",
                 "移動・停止・旋回はワトニーの担当。自分では動かない。"
             ].join(""),
             tools: [
                 {
                     type: "web_search",
                     location: { country: "JP", city: "Tokyo" }
+                },
+                {
+                    type: "function",
+                    name: "get_current_time",
+                    description: "今の正確な日付と時刻（日本時間）を返す。何時・何日か聞かれたら必ず使う。",
+                    parameters: { type: "object", properties: {} }
                 },
                 {
                     type: "function",
@@ -805,6 +812,38 @@
         console.log(agent.label + " function:", name, args);
 
         if (!agent.ws) return;
+
+        if (name === "get_current_time") {
+            var now = new Date();
+            var opts = {
+                timeZone: "Asia/Tokyo",
+                year: "numeric",
+                month: "long",
+                day: "numeric",
+                weekday: "long",
+                hour: "numeric",
+                minute: "2-digit",
+                second: "2-digit",
+                hour12: false
+            };
+            var payload = {
+                timezone: "Asia/Tokyo",
+                iso: now.toISOString(),
+                local: now.toLocaleString("ja-JP", opts),
+                hour24: Number(now.toLocaleString("en-US", { timeZone: "Asia/Tokyo", hour: "numeric", hour12: false })),
+                minute: Number(now.toLocaleString("en-US", { timeZone: "Asia/Tokyo", minute: "numeric" }))
+            };
+            agent.ws.send(JSON.stringify({
+                type: "conversation.item.create",
+                item: {
+                    type: "function_call_output",
+                    call_id: event.call_id,
+                    output: JSON.stringify(payload)
+                }
+            }));
+            agent.ws.send(JSON.stringify({ type: "response.create" }));
+            return;
+        }
 
         if (name === "look") {
             var lookGen = agent.connGen;
