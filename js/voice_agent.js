@@ -142,12 +142,20 @@
     }
 
     // --- Mic streaming to Voice Agent ---
+    var audioGen = 0;
+
+    function clearInputAudioBuffer() {
+        if (!ws) return;
+        try { ws.send(JSON.stringify({ type: "input_audio_buffer.clear" })); } catch (e) {}
+    }
+
     function startMicStream() {
         micInterval = setInterval(function () {
             if (audioBuffer.length === 0 || !ws || !micSending) {
                 if (!micSending) audioBuffer = [];
                 return;
             }
+            var gen = audioGen;
             var totalLength = 0;
             for (var i = 0; i < audioBuffer.length; i++) totalLength += audioBuffer[i].length;
             var combined = new Float32Array(totalLength);
@@ -157,11 +165,13 @@
                 offset += audioBuffer[j].length;
             }
             audioBuffer = [];
+            // commit 後に滑り込む遅延 append を捨てる（発話積み上がりの主因）
+            if (!micSending || gen !== audioGen || !ws) return;
             ws.send(JSON.stringify({
                 type: "input_audio_buffer.append",
                 audio: float32ToBase64PCM16(combined)
             }));
-            audioSent = true;
+            if (gen === audioGen && micSending) audioSent = true;
         }, 100);
     }
 
@@ -179,16 +189,23 @@
         stopPlayback();
         muteResponseId = null;
         pendingMute = false;
-        micSending = true;
-        micStartTime = Date.now();
+        audioGen += 1;
+        micSending = false;
         audioBuffer = [];
         audioSent = false;
+        // 前PTTの音声・会話が次の commit に混ざるのを防ぐ
+        deleteAllConversationItems();
+        clearInputAudioBuffer();
+        micSending = true;
+        micStartTime = Date.now();
         showStatus("🎤 ...", "#f44");
     }
 
     function stopTalking() {
         if (!micSending) return;
         micSending = false;
+        audioGen += 1;
+        audioBuffer = [];
         hideStatus();
         var held = Date.now() - micStartTime;
         // 短すぎる押下や無音は無視
@@ -196,7 +213,8 @@
             ws.send(JSON.stringify({ type: "input_audio_buffer.commit" }));
             ws.send(JSON.stringify({ type: "response.create" }));
         } else if (ws) {
-            ws.send(JSON.stringify({ type: "input_audio_buffer.clear" }));
+            clearInputAudioBuffer();
+            audioSent = false;
         }
     }
 
@@ -307,6 +325,10 @@
     var conversationItemIds = [];
 
     function deleteAllConversationItems() {
+        if (!ws) {
+            conversationItemIds = [];
+            return;
+        }
         for (var i = 0; i < conversationItemIds.length; i++) {
             ws.send(JSON.stringify({
                 type: "conversation.item.delete",
@@ -386,6 +408,9 @@
                         });
                         try { ws.send(JSON.stringify({ type: "response.cancel" })); } catch (e) {}
                         stopPlayback();
+                        // cancel だけでは会話・バッファが残り、次PTTに積み上がる
+                        deleteAllConversationItems();
+                        clearInputAudioBuffer();
                     }
                 }
                 break;
