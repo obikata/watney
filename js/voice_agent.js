@@ -212,7 +212,7 @@
             ws.send(JSON.stringify({
                 type: "session.update",
                 session: {
-                    voice: "zenith",
+                    voice: "rex",
                     instructions: [
                         "あなたはワトニー。ロボット。一人称は「ワトニー」だが名乗らなくていい。",
                         "必ず日本語で短く返事（5文字以内）。ユーザーは日本語で話す。英語には切り替えない。",
