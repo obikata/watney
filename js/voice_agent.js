@@ -247,14 +247,43 @@
 
     function resolveTargetAgent(transcript) {
         var t = String(transcript || "");
-        var hasW = WATNEY_RE.test(t);
-        var hasG = GROK_RE.test(t);
+
+        // 「〜、グロック」「グロック、〜」など呼びかけを優先
+        var endCall = t.match(/[、,]\s*(ワトニー|わとにー|watney|グロック|ぐろっく|grok)\s*[。．.!！?？]*\s*$/i);
+        if (endCall) {
+            return GROK_RE.test(endCall[1]) ? "grok" : "watney";
+        }
+        var startCall = t.match(/^\s*(ワトニー|わとにー|watney|グロック|ぐろっく|grok)\s*[、,]/i);
+        if (startCall) {
+            return GROK_RE.test(startCall[1]) ? "grok" : "watney";
+        }
+        var niCall = t.match(/(グロック|ぐろっく|grok|ワトニー|わとにー|watney)\s*(に|へ)\s*(聞|頼|言|教|問い合わせ)/i);
+        if (niCall) {
+            return GROK_RE.test(niCall[1]) ? "grok" : "watney";
+        }
+
+        // 「ワトニーのこと／について」は話題であり呼びかけではない
+        var topical = t.replace(
+            /(ワトニー|わとにー|watney|グロック|ぐろっく|grok)\s*(のこと|について|の話|の情報|の状態|の調子)/gi,
+            " "
+        );
+
+        var hasW = WATNEY_RE.test(topical);
+        var hasG = GROK_RE.test(topical);
         if (hasW && !hasG) return "watney";
         if (hasG && !hasW) return "grok";
         if (hasW && hasG) {
-            var iw = t.search(WATNEY_RE);
-            var ig = t.search(GROK_RE);
-            return iw <= ig ? "watney" : "grok";
+            // 両方残るなら後に出た方（呼びかけが末尾に来ることが多い）
+            var wPos = -1;
+            var gPos = -1;
+            var m;
+            var wr = /ワトニー|わとにー|watney/gi;
+            var gr = /グロック|ぐろっく|grok/gi;
+            while ((m = wr.exec(topical)) !== null) wPos = m.index;
+            while ((m = gr.exec(topical)) !== null) gPos = m.index;
+            if (wPos < 0) return "grok";
+            if (gPos < 0) return "watney";
+            return gPos >= wPos ? "grok" : "watney";
         }
         return activeAgentId;
     }
