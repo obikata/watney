@@ -252,17 +252,17 @@ async def voiceAgentAction(request):
     print(f"Voice Agent action: {action} {args}", flush=True)
 
     if action == "move":
-        # 意図解釈はクライアント側 LLM。ここは enum のモーター方針のみ。
+        # 左右は短時間。前進・後退は「とまれ」まで継続。
         direction = str(args.get("direction") or "").strip().lower()
         speed = 60
         if direction == "forward":
-            runTimedMotorDC(speed, speed, 1.0)
+            beginUntimedMotorDC(speed, speed)
         elif direction == "backward":
-            runTimedMotorDC(-speed, -speed, 1.0)
+            beginUntimedMotorDC(-speed, -speed)
         elif direction == "right":
-            runTimedMotorDC(speed, -speed, 3.0)
+            runTimedMotorDC(speed, -speed, 1.0)
         elif direction == "left":
-            runTimedMotorDC(-speed, speed, 3.0)
+            runTimedMotorDC(-speed, speed, 1.0)
         elif direction == "stop":
             stopTimedMotor()
         else:

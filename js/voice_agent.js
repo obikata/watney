@@ -215,6 +215,7 @@
                         "あなたはワトニー。ロボット。一人称は「ワトニー」だが名乗らなくていい。",
                         "必ず日本語で短く返事（5文字以内）。ユーザーは日本語で話す。英語には切り替えない。",
                         "毎回の指示を独立して処理しろ。前の指示に引きずられるな。",
+                        "『とまれ』『停止』『ストップ』など停止の指示が来たら必ずすぐ move(stop) を呼べ。前の動作を復唱するな。",
                         "音声認識は崩れることがある。文字どおりではなく、音と文脈から意図を推測せよ。",
                         "移動・曲がる・停止・ぐるぐる・パトロール・カメラ確認は必ず対応するツールを呼べ。口だけで答えてスタックするな。",
                         "left/right は短く曲がる指示。spin は「ぐるぐる」など明示的な連続回転のみ。"
@@ -237,7 +238,7 @@
                         {
                             type: "function",
                             name: "move",
-                            description: "ローバーを動かす。left/right は短回転、forward/backward/stop は直進・後退・停止。連続回転には spin を使う。",
+                            description: "ローバーを動かす。left/right は約1秒の短回転。forward/backward は止まれまで継続。stop で停止。連続回転には spin。",
                             parameters: {
                                 type: "object",
                                 properties: {
@@ -374,6 +375,18 @@
                         if (pendingTranscript) addChatMessage("user", pendingTranscript);
                         pendingTranscript = null;
                     }, 500);
+                    // 停止はモデル待ちにせず即モーター停止（「前進した」と返しても機体は止まる）
+                    if (/とまれ|止まって|止めて|ストップ|すとっぷ|停止|ていし|\bstop\b/i.test(event.transcript)) {
+                        $.ajax({
+                            url: "/voiceAgentAction",
+                            type: "POST",
+                            data: JSON.stringify({ action: "move", args: { direction: "stop" } }),
+                            contentType: "application/json",
+                            dataType: "json"
+                        });
+                        try { ws.send(JSON.stringify({ type: "response.cancel" })); } catch (e) {}
+                        stopPlayback();
+                    }
                 }
                 break;
             case "response.function_call_arguments.done":
