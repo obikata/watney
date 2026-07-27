@@ -306,7 +306,8 @@
             pendingMute: false,
             muteResponseId: null,
             conversationItemIds: [],
-            replyText: ""
+            replyText: "",
+            chatLoggedResponseId: null
         };
 
         agent.sendSessionUpdate = function () {
@@ -460,9 +461,9 @@
             ],
             instructions: [
                 "あなたはワトニー。移動担当のロボット。名乗らなくてよい。",
-                "必ず日本語で短く返事（5文字以内）。英語に切り替えない。",
+                "必ず日本語で短く返事（一度だけ、5文字以内）。同じ文を繰り返すな。英語に切り替えない。",
                 "移動・曲がる・停止・ぐるぐる・パトロールだけを担当する。必ず対応ツールを呼べ。",
-                "カメラや雑談はグロックの担当。聞かれたら『それはグロックに聞いて』とだけ言え。",
+                "カメラや雑談はグロックの担当。聞かれたら『グロックに聞いて』と一度だけ言え。",
                 "left/right は短く曲がる。spin はぐるぐるなど連続回転のみ。"
             ].join(""),
             tools: [
@@ -509,9 +510,9 @@
             ],
             instructions: [
                 "あなたはグロック。雑談とカメラ担当。名乗らなくてよい。",
-                "日本語で自然に会話せよ。前の話の文脈を覚えて応答せよ。",
+                "日本語で自然に会話せよ。前の話の文脈を覚えて応答せよ。同じ文を繰り返すな。",
                 "見えるもの確認は look ツールを使え。",
-                "移動・停止・旋回はワトニーの担当。頼まれたら『移動はワトニーに言って』とだけ言え。自分では動かない。"
+                "移動・停止・旋回はワトニーの担当。頼まれたら『移動はワトニーに言って』と一度だけ言え。自分では動かない。"
             ].join(""),
             tools: [
                 {
@@ -706,21 +707,26 @@
             case "response.audio_transcript.done":
                 if (!isMuted && agent.replyText) {
                     addChatMessage(agent.chatWho, agent.replyText);
+                    agent.chatLoggedResponseId = event.response_id;
                 }
                 agent.replyText = "";
                 break;
             case "response.done":
-                if (!isMuted && event.response && event.response.output) {
-                    for (var oi = 0; oi < event.response.output.length; oi++) {
-                        var outputItem = event.response.output[oi];
-                        if (!outputItem.content) continue;
-                        for (var ci = 0; ci < outputItem.content.length; ci++) {
-                            var c = outputItem.content[ci];
-                            if (c.transcript) addChatMessage(agent.chatWho, c.transcript);
-                            else if (c.text) addChatMessage(agent.chatWho, c.text);
+                // audio_transcript.done と二重表示しない
+                if (!isMuted && event.response && event.response.id !== agent.chatLoggedResponseId) {
+                    if (event.response.output) {
+                        for (var oi = 0; oi < event.response.output.length; oi++) {
+                            var outputItem = event.response.output[oi];
+                            if (!outputItem.content) continue;
+                            for (var ci = 0; ci < outputItem.content.length; ci++) {
+                                var c = outputItem.content[ci];
+                                if (c.transcript) addChatMessage(agent.chatWho, c.transcript);
+                                else if (c.text) addChatMessage(agent.chatWho, c.text);
+                            }
                         }
                     }
                 }
+                agent.chatLoggedResponseId = null;
                 if (isMuted) {
                     agent.muteResponseId = null;
                     if (agent.resetEachTurn) agent.deleteConversation();
