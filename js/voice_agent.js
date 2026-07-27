@@ -394,6 +394,28 @@
         });
     }
 
+    function flushLocalAudioToServer() {
+        if (!ws || audioBuffer.length === 0) {
+            audioBuffer = [];
+            return false;
+        }
+        var totalLength = 0;
+        for (var i = 0; i < audioBuffer.length; i++) totalLength += audioBuffer[i].length;
+        var combined = new Float32Array(totalLength);
+        var offset = 0;
+        for (var j = 0; j < audioBuffer.length; j++) {
+            combined.set(audioBuffer[j], offset);
+            offset += audioBuffer[j].length;
+        }
+        audioBuffer = [];
+        ws.send(JSON.stringify({
+            type: "input_audio_buffer.append",
+            audio: float32ToBase64PCM16(combined)
+        }));
+        audioSent = true;
+        return true;
+    }
+
     function stopTalking() {
         talkArmed = false;
         if (!micSending) {
@@ -401,9 +423,11 @@
             return;
         }
         micSending = false;
+        hideStatus();
+        // 離す直前の未送信チャンクを捨てると語尾が欠けるので、先に flush してから commit
+        flushLocalAudioToServer();
         audioGen += 1;
         audioBuffer = [];
-        hideStatus();
         var held = Date.now() - micStartTime;
         if (ws && audioSent && held >= MIN_TALK_MS) {
             // 停止判定のため transcript を待ってから response.create
