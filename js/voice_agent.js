@@ -184,12 +184,18 @@
         return CAMERA_UTTERANCE_RE.test(String(t || ""));
     }
 
-    // 範囲外は定型一句（LLMに渡すとくどくなる）
-    function replyOutOfScope(agent, text) {
-        agent.cancelResponse();
-        agent.clearInputBuffer();
-        addChatMessage(agent.chatWho, text);
-        showStatusTemp(text, "#0f0", 1200);
+    // 短い定型フィードバックを LLM に一声だけ言わせる（tool 禁止）
+    function sayBriefPhrase(agent, phrase, useListeningAudio) {
+        var extra =
+            "次の一句だけ声に出せ「" + phrase + "」。" +
+            "繰り返すな。説明すな。ツールは呼ぶな。この一句以外は禁止。";
+        if (useListeningAudio && listeningAgentId === agent.id && agent.ws) {
+            agent.createResponse(extra, { toolChoice: "none" });
+            return;
+        }
+        ensureAgentConnected(agent, function () {
+            agent.deliverText("（短い返事をして）", extra, { toolChoice: "none" });
+        });
     }
 
     function stripLeadingStopPhrases(t) {
@@ -374,11 +380,14 @@
             agent.conversationItemIds = [];
         };
 
-        agent.createResponse = function (extraInstructions) {
+        agent.createResponse = function (extraInstructions, options) {
             if (!agent.ws) return;
             var response = {};
             if (extraInstructions) {
                 response.instructions = agent.instructions + extraInstructions;
+            }
+            if (options && options.toolChoice) {
+                response.tool_choice = options.toolChoice;
             }
             agent.ws.send(JSON.stringify({
                 type: "response.create",
@@ -386,7 +395,7 @@
             }));
         };
 
-        agent.deliverText = function (text, extraInstructions) {
+        agent.deliverText = function (text, extraInstructions, options) {
             if (!agent.ws) return;
             agent.ws.send(JSON.stringify({
                 type: "conversation.item.create",
@@ -396,7 +405,7 @@
                     content: [{ type: "input_text", text: text }]
                 }
             }));
-            agent.createResponse(extraInstructions);
+            agent.createResponse(extraInstructions, options);
         };
 
         agent.connect = function (onReady) {
@@ -625,12 +634,19 @@
         activeAgentId = targetId;
         var target = agents[targetId];
 
-        // 名前だけ → アクティブ切替のみ
+        // 名前だけ → 切替＋短い返事
         if (isNameOnlySwitch(raw)) {
             listener.cancelResponse();
             listener.clearInputBuffer();
             if (listener.resetEachTurn) listener.deleteConversation();
             showStatusTemp("→ " + target.label, "#0f0", 1200);
+            var useAudio = listener.id === target.id;
+            if (!useAudio) {
+                // 聞き役と違う相手に切り替えたのでテキストで一言
+                sayBriefPhrase(target, "はい", false);
+            } else {
+                sayBriefPhrase(target, "はい", true);
+            }
             return;
         }
 
@@ -643,12 +659,12 @@
             if (listener.resetEachTurn) listener.deleteConversation();
 
             ensureAgentConnected(target, function () {
-                dispatchToAgent(target, raw, cleaned);
+                dispatchToAgent(target, raw, cleaned, false);
             });
             return;
         }
 
-        dispatchToAgent(listener, raw, cleaned);
+        dispatchToAgent(listener, raw, cleaned, true);
     }
 
     function ensureAgentConnected(agent, thenFn) {
@@ -659,25 +675,21 @@
         agent.connect(thenFn);
     }
 
-    function dispatchToAgent(agent, raw, cleaned) {
+    function dispatchToAgent(agent, raw, cleaned, useListeningAudio) {
         if (agent.id === "watney") {
-            // カメラ依頼だけ → 定型一句
+            // カメラ依頼だけ → 短い一声
             if (isCameraRequest(raw) && !isMotionRequest(raw)) {
-                replyOutOfScope(agent, "グロックに聞いて");
-                if (agent.resetEachTurn) agent.connect();
+                sayBriefPhrase(agent, "グロックに聞いて", useListeningAudio);
                 return;
             }
             if (transcriptIsStopOnly(raw)) {
                 sendMotorStop();
-                addChatMessage("watney", "はい");
-                if (agent.resetEachTurn) {
-                    agent.connect();
-                }
+                sayBriefPhrase(agent, "はい", useListeningAudio);
                 return;
             }
             if (cleaned && cleaned !== raw && MOTION_UTTERANCE_RE.test(cleaned)) {
                 sendMotorStop();
-                if (listeningAgentId === "watney" && agent.ws) {
+                if (useListeningAudio && listeningAgentId === "watney" && agent.ws) {
                     agent.createResponse(
                         "停止は済み。今の指示は「" + cleaned + "」だけ。stopツールは呼ぶな。短く復唱して実行せよ。"
                     );
@@ -687,7 +699,7 @@
                 return;
             }
             if (transcriptHasStop(raw)) sendMotorStop();
-            if (listeningAgentId === "watney") {
+            if (useListeningAudio && listeningAgentId === "watney") {
                 agent.createResponse();
             } else {
                 agent.deliverText(raw);
@@ -695,12 +707,12 @@
             return;
         }
 
-        // Grok: 移動依頼だけ → 定型一句
+        // Grok: 移動依頼だけ → 短い一声
         if (isMotionRequest(raw) && !isCameraRequest(raw)) {
-            replyOutOfScope(agent, "移動はワトニーに言って");
+            sayBriefPhrase(agent, "移動はワトニーに言って", useListeningAudio);
             return;
         }
-        if (listeningAgentId === "grok") {
+        if (useListeningAudio && listeningAgentId === "grok") {
             agent.createResponse();
         } else {
             agent.deliverText(raw);
