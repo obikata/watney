@@ -209,6 +209,21 @@
         return activeAgentId;
     }
 
+    // 「ワトニー」「Grok」など名前だけの呼出 → 切替のみ（LLMに渡さない）
+    function isNameOnlySwitch(transcript) {
+        var t = String(transcript || "").trim();
+        if (!t) return false;
+        var compact = t.replace(/[。．\.!！?？、,\s　]/g, "");
+        if (!compact) return false;
+        var hasW = WATNEY_RE.test(compact);
+        var hasG = GROK_RE.test(compact);
+        if (hasW === hasG) return false; // 両方 or どちらもなし
+        var stripped = compact
+            .replace(WATNEY_RE, "")
+            .replace(GROK_RE, "");
+        return stripped.length === 0;
+    }
+
     // --- Shared mic ---
     function currentListenWs() {
         var a = agents[listeningAgentId || activeAgentId];
@@ -591,6 +606,16 @@
         var targetId = resolveTargetAgent(raw);
         activeAgentId = targetId;
         var target = agents[targetId];
+
+        // 名前だけ → アクティブ切替のみ
+        if (isNameOnlySwitch(raw)) {
+            listener.cancelResponse();
+            listener.clearInputBuffer();
+            if (listener.resetEachTurn) listener.deleteConversation();
+            showStatusTemp("→ " + target.label, "#0f0", 1200);
+            return;
+        }
+
         var cleaned = stripLeadingStopPhrases(raw);
 
         // 別エージェントへ振る場合: 聞き役をキャンセルし、テキストで渡す
