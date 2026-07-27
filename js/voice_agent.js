@@ -509,11 +509,8 @@
 
                 var raw = event.transcript;
                 var cleaned = stripLeadingStopPhrases(raw);
-                // 停止指示そのもの（停止してください 等）を削った結果は使わない
-                var display = (cleaned && cleaned !== raw && MOTION_UTTERANCE_RE.test(cleaned))
-                    ? cleaned
-                    : raw;
-                addChatMessage("user", display);
+                // 表示は STT 原文のまま（加工は意図判定だけ）
+                addChatMessage("user", raw);
 
                 // 停止だけ → モーター停止＋短い返事。LLMには渡さない
                 if (transcriptIsStopOnly(raw)) {
@@ -523,7 +520,7 @@
                     break;
                 }
 
-                // 積み上がりで先頭に停止語＋後ろに動作があるときだけ停止語を無視
+                // 積み上がりで先頭に停止語＋後ろに動作があるときだけ、内部的に停止語を無視
                 if (cleaned && cleaned !== raw && MOTION_UTTERANCE_RE.test(cleaned)) {
                     sendMotorStop();
                     createIntentResponse(
