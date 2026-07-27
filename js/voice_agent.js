@@ -142,13 +142,13 @@
     }
 
     var STOP_UTTERANCE_RE = /とまれ|止まって|止めて|ストップ|すとっぷ|停止|ていし|\bstop\b/i;
-    var MOTION_UTTERANCE_RE = /前進|後進|ぜんしん|こうしん|みぎ|ひだり|右|左|ぐるぐる|回って|回転|まえに|前に/;
+    var MOTION_UTTERANCE_RE = /前進|後進|ぜんしん|こうしん|みぎ|ひだり|右|左|ぐるぐる|回って|回転|まえに|前に|後ろ|うしろ|下が/;
 
     function transcriptHasStop(t) {
         return STOP_UTTERANCE_RE.test(String(t || ""));
     }
 
-    // 停止だけの発話。停止＋左折などが同居（積み上がり／エコー）なら cancel しない
+    // 停止だけの発話。停止＋動作が同居しているときは cancel しない
     function transcriptIsStopOnly(t) {
         var s = String(t || "").trim();
         if (!transcriptHasStop(s)) return false;
@@ -167,13 +167,11 @@
 
     // --- Mic streaming to Voice Agent ---
     var audioGen = 0;
-
-    function clearInputAudioBuffer() {
-        if (!ws) return;
-        try { ws.send(JSON.stringify({ type: "input_audio_buffer.clear" })); } catch (e) {}
-    }
+    var connGen = 0;
+    var talkArmed = false;
 
     function startMicStream() {
+        if (micInterval) return;
         micInterval = setInterval(function () {
             if (audioBuffer.length === 0 || !ws || !micSending) {
                 if (!micSending) audioBuffer = [];
@@ -189,7 +187,6 @@
                 offset += audioBuffer[j].length;
             }
             audioBuffer = [];
-            // commit 後に滑り込む遅延 append を捨てる（発話積み上がりの主因）
             if (!micSending || gen !== audioGen || !ws) return;
             ws.send(JSON.stringify({
                 type: "input_audio_buffer.append",
@@ -206,43 +203,163 @@
     var micStartTime = 0;
     var MIN_TALK_MS = 300;
 
-    function startTalking() {
-        if (!voiceAgentActive || !ws) return;
-        // 前のレスポンスをキャンセルして音声を止める
-        ws.send(JSON.stringify({ type: "response.cancel" }));
-        stopPlayback();
-        muteResponseId = null;
-        pendingMute = false;
+    var SESSION_INSTRUCTIONS = [
+        "あなたはワトニー。ロボット。一人称は「ワトニー」だが名乗らなくていい。",
+        "必ず日本語で短く返事（5文字以内）。ユーザーは日本語で話す。英語には切り替えない。",
+        "毎回の指示を独立して処理しろ。前の指示に引きずられるな。",
+        "『とまれ』『停止』『ストップ』など停止の指示が来たら必ずすぐ move(stop) を呼べ。前の動作を復唱するな。",
+        "音声認識は崩れることがある。文字どおりではなく、音と文脈から意図を推測せよ。",
+        "移動・曲がる・停止・ぐるぐる・パトロール・カメラ確認は必ず対応するツールを呼べ。口だけで答えてスタックするな。",
+        "left/right は短く曲がる指示。spin は「ぐるぐる」など明示的な連続回転のみ。"
+    ].join("");
+
+    var SESSION_TOOLS = [
+        {
+            type: "function",
+            name: "move",
+            description: "ローバーを動かす。left/right は約1秒の短回転。forward/backward は止まれまで継続。stop で停止。連続回転には spin。",
+            parameters: {
+                type: "object",
+                properties: {
+                    direction: { type: "string", enum: ["forward", "backward", "left", "right", "stop"] }
+                },
+                required: ["direction"]
+            }
+        },
+        {
+            type: "function",
+            name: "spin",
+            description: "ぐるぐるなど明示的な連続回転（止まれまで続く）",
+            parameters: { type: "object", properties: {} }
+        },
+        {
+            type: "function",
+            name: "patrol",
+            description: "パトロール開始/停止",
+            parameters: {
+                type: "object",
+                properties: {
+                    action: { type: "string", enum: ["start", "stop"] }
+                },
+                required: ["action"]
+            }
+        },
+        {
+            type: "function",
+            name: "look",
+            description: "カメラで見えるものを確認",
+            parameters: {
+                type: "object",
+                properties: {
+                    question: { type: "string" }
+                }
+            }
+        }
+    ];
+
+    function sendSessionUpdate() {
+        if (!ws) return;
+        ws.send(JSON.stringify({
+            type: "session.update",
+            session: {
+                voice: "rex",
+                instructions: SESSION_INSTRUCTIONS,
+                turn_detection: null,
+                audio: {
+                    input: {
+                        format: { type: "audio/pcm", rate: SAMPLE_RATE },
+                        transcription: {
+                            language_hint: "ja",
+                            keyterms: [
+                                "前進", "後進", "とまれ", "みぎ", "ひだり",
+                                "ぐるぐる", "パトロール", "ワトニー"
+                            ]
+                        }
+                    },
+                    output: { format: { type: "audio/pcm", rate: SAMPLE_RATE } }
+                },
+                tools: SESSION_TOOLS
+            }
+        }));
+    }
+
+    // clear/delete では残るため、PTTごとに Realtime 接続を新規作成する
+    function hardResetRealtime(onReady) {
+        var gen = ++connGen;
         audioGen += 1;
-        var gen = audioGen;
-        micSending = false;
+        pendingMute = false;
+        muteResponseId = null;
+        conversationItemIds = [];
+        watneyText = "";
+
+        var old = ws;
+        ws = null;
+        stopMicStream();
+        if (old) {
+            try {
+                old.onclose = null;
+                old.onmessage = null;
+                old.onerror = null;
+                old.close();
+            } catch (e) {}
+        }
+
+        if (!apiKey || !voiceAgentActive) return;
+
+        var socket = new WebSocket("wss://api.x.ai/v1/realtime?model=grok-voice-latest",
+            ["xai-client-secret." + apiKey]);
+        ws = socket;
+
+        socket.onopen = function () {
+            if (gen !== connGen || ws !== socket) return;
+            sendSessionUpdate();
+            startMicStream();
+            if (onReady) onReady();
+        };
+
+        socket.onmessage = function (event) {
+            if (gen !== connGen || ws !== socket) return;
+            handleEvent(JSON.parse(event.data));
+        };
+
+        socket.onclose = function () {
+            if (ws === socket) ws = null;
+            stopMicStream();
+            if (voiceAgentActive && gen === connGen) {
+                setTimeout(function () {
+                    if (voiceAgentActive && gen === connGen && !ws) {
+                        hardResetRealtime();
+                    }
+                }, 2000);
+            }
+        };
+
+        socket.onerror = function () {
+            if (gen === connGen) showStatusTemp("接続エラー", "#f44", 3000);
+        };
+    }
+
+    function startTalking() {
+        if (!voiceAgentActive) return;
+        stopPlayback();
+        talkArmed = true;
+        audioGen += 1;
+        // 接続待ち中もローカルに録音し、接続後に append する
+        micSending = true;
+        micStartTime = Date.now();
         audioBuffer = [];
         audioSent = false;
-        // 前PTTの音声・会話が次の commit に混ざるのを防ぐ
-        deleteAllConversationItems();
-        clearInputAudioBuffer();
-        micStartTime = Date.now();
         showStatus("🎤 ...", "#f44");
-        // TTS／残響がマイクに入らないよう、クリア後に少し待ってから録音
-        setTimeout(function () {
-            if (!voiceAgentActive || gen !== audioGen) return;
-            clearInputAudioBuffer();
-            audioBuffer = [];
-            audioSent = false;
+        hardResetRealtime(function () {
+            if (!talkArmed || !voiceAgentActive) return;
             micSending = true;
-            micStartTime = Date.now();
-        }, 180);
+        });
     }
 
     function stopTalking() {
+        talkArmed = false;
         if (!micSending) {
-            if (voiceAgentActive) {
-                audioGen += 1;
-                audioBuffer = [];
-                audioSent = false;
-                hideStatus();
-                clearInputAudioBuffer();
-            }
+            hideStatus();
             return;
         }
         micSending = false;
@@ -250,113 +367,20 @@
         audioBuffer = [];
         hideStatus();
         var held = Date.now() - micStartTime;
-        // 短すぎる押下や無音は無視
         if (ws && audioSent && held >= MIN_TALK_MS) {
             ws.send(JSON.stringify({ type: "input_audio_buffer.commit" }));
             ws.send(JSON.stringify({ type: "response.create" }));
         } else if (ws) {
-            clearInputAudioBuffer();
+            try { ws.send(JSON.stringify({ type: "input_audio_buffer.clear" })); } catch (e) {}
             audioSent = false;
         }
     }
 
     // --- WebSocket ---
     function connect() {
-        if (!apiKey) return;
-        ws = new WebSocket("wss://api.x.ai/v1/realtime?model=grok-voice-latest",
-            ["xai-client-secret." + apiKey]);
-
-        ws.onopen = function () {
-            ws.send(JSON.stringify({
-                type: "session.update",
-                session: {
-                    voice: "rex",
-                    instructions: [
-                        "あなたはワトニー。ロボット。一人称は「ワトニー」だが名乗らなくていい。",
-                        "必ず日本語で短く返事（5文字以内）。ユーザーは日本語で話す。英語には切り替えない。",
-                        "毎回の指示を独立して処理しろ。前の指示に引きずられるな。",
-                        "『とまれ』『停止』『ストップ』など停止の指示が来たら必ずすぐ move(stop) を呼べ。前の動作を復唱するな。",
-                        "音声認識は崩れることがある。文字どおりではなく、音と文脈から意図を推測せよ。",
-                        "移動・曲がる・停止・ぐるぐる・パトロール・カメラ確認は必ず対応するツールを呼べ。口だけで答えてスタックするな。",
-                        "left/right は短く曲がる指示。spin は「ぐるぐる」など明示的な連続回転のみ。"
-                    ].join(""),
-                    turn_detection: null,
-                    audio: {
-                        input: {
-                            format: { type: "audio/pcm", rate: SAMPLE_RATE },
-                            transcription: {
-                                language_hint: "ja",
-                                keyterms: [
-                                    "前進", "後進", "とまれ", "みぎ", "ひだり",
-                                    "ぐるぐる", "パトロール", "ワトニー"
-                                ]
-                            }
-                        },
-                        output: { format: { type: "audio/pcm", rate: SAMPLE_RATE } }
-                    },
-                    tools: [
-                        {
-                            type: "function",
-                            name: "move",
-                            description: "ローバーを動かす。left/right は約1秒の短回転。forward/backward は止まれまで継続。stop で停止。連続回転には spin。",
-                            parameters: {
-                                type: "object",
-                                properties: {
-                                    direction: { type: "string", enum: ["forward", "backward", "left", "right", "stop"] }
-                                },
-                                required: ["direction"]
-                            }
-                        },
-                        {
-                            type: "function",
-                            name: "spin",
-                            description: "ぐるぐるなど明示的な連続回転（止まれまで続く）",
-                            parameters: { type: "object", properties: {} }
-                        },
-                        {
-                            type: "function",
-                            name: "patrol",
-                            description: "パトロール開始/停止",
-                            parameters: {
-                                type: "object",
-                                properties: {
-                                    action: { type: "string", enum: ["start", "stop"] }
-                                },
-                                required: ["action"]
-                            }
-                        },
-                        {
-                            type: "function",
-                            name: "look",
-                            description: "カメラで見えるものを確認",
-                            parameters: {
-                                type: "object",
-                                properties: {
-                                    question: { type: "string" }
-                                }
-                            }
-                        }
-                    ]
-                }
-            }));
-            startMicStream();
+        hardResetRealtime(function () {
             showStatusTemp("準備OK (Space長押しで話す)", "#0f0", 3000);
-        };
-
-        ws.onmessage = function (event) {
-            var msg = JSON.parse(event.data);
-            handleEvent(msg);
-        };
-
-        ws.onclose = function () {
-            ws = null;
-            stopMicStream();
-            if (voiceAgentActive) setTimeout(connect, 2000);
-        };
-
-        ws.onerror = function () {
-            showStatusTemp("接続エラー", "#f44", 3000);
-        };
+        });
     }
 
     var watneyText = "";
@@ -440,15 +464,14 @@
                         pendingTranscript = null;
                     }, 500);
                     // 停止語があればモーターは即停止。cancel は「停止だけ」のときのみ
-                    // （停止＋左折の同居やエコー混入時に左折まで潰さない）
                     if (transcriptHasStop(event.transcript)) {
                         sendMotorStop();
                     }
                     if (transcriptIsStopOnly(event.transcript)) {
                         try { ws.send(JSON.stringify({ type: "response.cancel" })); } catch (e) {}
                         stopPlayback();
-                        deleteAllConversationItems();
-                        clearInputAudioBuffer();
+                        // 次の PTT で積み上がらないようセッションを捨てる
+                        hardResetRealtime();
                     }
                 }
                 break;
@@ -552,8 +575,17 @@
 
     function stopVoiceAgent() {
         voiceAgentActive = false;
+        talkArmed = false;
+        micSending = false;
+        connGen += 1;
         stopMicStream();
-        if (ws) { ws.close(); ws = null; }
+        if (ws) {
+            try {
+                ws.onclose = null;
+                ws.close();
+            } catch (e) {}
+            ws = null;
+        }
         if (mediaStream) { mediaStream.getTracks().forEach(function (t) { t.stop(); }); mediaStream = null; }
         if (audioContext) { audioContext.close(); audioContext = null; }
         nextPlayTime = 0;
