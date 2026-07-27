@@ -1,6 +1,6 @@
 // Voice Agent - Dual agents (Watney = move, Grok = chat/camera)
 // G: 起動/停止, Space長押し: マイクON
-// 振り分け: 「ワトニー」→移動 / 「イブ」(旧グロック可)→雑談+カメラ / なし→直前アクティブ（起動時はワトニー）
+// 振り分け: 「ワトニー」→移動 / 「グロック」→雑談+カメラ / なし→直前アクティブ（起動時はワトニー）
 (function () {
     var voiceAgentActive = false;
     var audioContext = null;
@@ -20,7 +20,7 @@
     var MIN_TALK_MS = 300;
 
     var WATNEY_RE = /ワトニー|わとにー|watney/i;
-    var GROK_RE = /イブ|いぶ|\beve\b|グロック|ぐろっく|grok/i;
+    var GROK_RE = /グロック|ぐろっく|grok/i;
 
     var STOP_UTTERANCE_RE = /とまれ|止まって|止めて|ストップ|すとっぷ|停止|ていし|\bstop\b/i;
     var MOTION_UTTERANCE_RE = /前進|後進|ぜんしん|こうしん|みぎ|ひだり|右|左|ぐるぐる|回って|回転|まえに|前に|後ろ|うしろ|下が|パトロール/;
@@ -63,7 +63,7 @@
             msg.innerHTML = "<b style='color:#8af'>しゅんちゃん:</b> " + text;
         } else if (who === "grok") {
             msg.style.background = "rgba(180,100,0,0.25)";
-            msg.innerHTML = "<b style='color:#fa0'>イブ:</b> " + text;
+            msg.innerHTML = "<b style='color:#fa0'>グロック:</b> " + text;
         } else {
             msg.style.background = "rgba(0,180,0,0.2)";
             msg.innerHTML = "<b style='color:#0f0'>ワトニー:</b> " + text;
@@ -105,7 +105,7 @@
     }
 
     function activeLabel() {
-        return activeAgentId === "grok" ? "イブ" : "ワトニー";
+        return activeAgentId === "grok" ? "グロック" : "ワトニー";
     }
 
     // --- Audio ---
@@ -232,7 +232,7 @@
         return activeAgentId;
     }
 
-    // 「ワトニー」「イブ」など名前だけの呼出 → 切替のみ（LLMに渡さない）
+    // 「ワトニー」「グロック」など名前だけの呼出 → 切替のみ（LLMに渡さない）
     function isNameOnlySwitch(transcript) {
         var t = String(transcript || "").trim();
         if (!t) return false;
@@ -485,13 +485,13 @@
             resetEachTurn: true,
             keyterms: [
                 "前進", "後進", "とまれ", "みぎ", "ひだり",
-                "ぐるぐる", "パトロール", "ワトニー", "イブ", "グロック"
+                "ぐるぐる", "パトロール", "ワトニー", "グロック"
             ],
             instructions: [
                 "あなたはワトニー。移動担当のロボット。名乗らなくてよい。",
                 "必ず日本語で短く返事（一度だけ、5文字以内）。同じ文を繰り返すな。英語に切り替えない。",
                 "移動・曲がる・停止・ぐるぐる・パトロールだけを担当する。必ず対応ツールを呼べ。",
-                "カメラや雑談はイブの担当。",
+                "カメラや雑談はグロックの担当。",
                 "left/right は短く曲がる。spin はぐるぐるなど連続回転のみ。"
             ].join(""),
             tools: [
@@ -530,15 +530,15 @@
 
         agents.grok = createAgent({
             id: "grok",
-            label: "イブ",
+            label: "グロック",
             chatWho: "grok",
             voice: "eve",
             resetEachTurn: false,
             keyterms: [
-                "イブ", "Eve", "グロック", "ワトニー", "何が見える", "カメラ", "見て"
+                "グロック", "Grok", "ワトニー", "何が見える", "カメラ", "見て"
             ],
             instructions: [
-                "あなたはイブ。女性。雑談とカメラ担当。名乗らなくてよい。",
+                "あなたはグロック。女性の声で話す雑談とカメラ担当。名乗らなくてよい。",
                 "日本語で自然に、親しみやすい口調で会話せよ。前の話の文脈を覚えて応答せよ。同じ文を繰り返すな。",
                 "見えるもの確認は look ツールを使え。",
                 "移動・停止・旋回はワトニーの担当。自分では動かない。"
@@ -682,7 +682,7 @@
         if (agent.id === "watney") {
             // カメラ依頼だけ → 短い一声
             if (isCameraRequest(raw) && !isMotionRequest(raw)) {
-                sayBriefPhrase(agent, "イブに聞いて", useListeningAudio);
+                sayBriefPhrase(agent, "グロックに聞いて", useListeningAudio);
                 return;
             }
             if (transcriptIsStopOnly(raw)) {
@@ -901,7 +901,7 @@
                 pending -= 1;
                 if (pending <= 0) {
                     startMicStream();
-                    showStatusTemp("準備OK ワトニー/イブ (Space)", "#0f0", 3000);
+                    showStatusTemp("準備OK ワトニー/グロック (Space)", "#0f0", 3000);
                 }
             }
             agents.watney.connect(oneReady);
