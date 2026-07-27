@@ -143,7 +143,8 @@
 
     var STOP_UTTERANCE_RE = /とまれ|止まって|止めて|ストップ|すとっぷ|停止|ていし|\bstop\b/i;
     var MOTION_UTTERANCE_RE = /前進|後進|ぜんしん|こうしん|みぎ|ひだり|右|左|ぐるぐる|回って|回転|まえに|前に|後ろ|うしろ|下が/;
-    var LEADING_STOP_RE = /^(ストップ|すとっぷ|停止する|停止|とまれ|止まって|止めて|stop)[。．\.!！、,\s]*/i;
+    // 区切り付きの先頭停止語だけ除去（「停止してください」の「停止」は消さない）
+    var LEADING_STOP_RE = /^(?:ストップ|すとっぷ|停止する|とまれ|止まって|止めて|stop)[。．\.!！、,\s]+|^停止[。．\.!！、,\s]+/i;
 
     function transcriptHasStop(t) {
         return STOP_UTTERANCE_RE.test(String(t || ""));
@@ -155,7 +156,7 @@
         return !MOTION_UTTERANCE_RE.test(s);
     }
 
-    // 前PTTの停止語が先頭に残った積み上がりを除去
+    // 前PTTの停止語が「ストップ、右に」のように先頭へ残ったときだけ除去
     function stripLeadingStopPhrases(t) {
         var s = String(t || "").trim();
         var prev;
@@ -380,8 +381,7 @@
         clearTranscriptWait();
         talkArmed = true;
         audioGen += 1;
-        // 前PTTのリングバッファ残留だけ短く捨てる（長く捨てると語頭が欠ける）
-        recordSkipUntil = Date.now() + 80;
+        recordSkipUntil = 0;
         micSending = true;
         micStartTime = Date.now();
         audioBuffer = [];
@@ -509,27 +509,28 @@
 
                 var raw = event.transcript;
                 var cleaned = stripLeadingStopPhrases(raw);
-                var display = cleaned || raw;
+                // 停止指示そのもの（停止してください 等）を削った結果は使わない
+                var display = (cleaned && cleaned !== raw && MOTION_UTTERANCE_RE.test(cleaned))
+                    ? cleaned
+                    : raw;
                 addChatMessage("user", display);
 
                 // 停止だけ → モーター停止＋短い返事。LLMには渡さない
-                if (transcriptIsStopOnly(raw) || (!cleaned && transcriptHasStop(raw))) {
+                if (transcriptIsStopOnly(raw)) {
                     sendMotorStop();
                     addChatMessage("watney", "はい");
                     hardResetRealtime();
                     break;
                 }
 
-                // 先頭に停止語が残っていたらモーターだけ止めて、残りを意図として渡す
-                if (transcriptHasStop(raw) || cleaned !== raw) {
+                // 積み上がりで先頭に停止語＋後ろに動作があるときだけ停止語を無視
+                if (cleaned && cleaned !== raw && MOTION_UTTERANCE_RE.test(cleaned)) {
                     sendMotorStop();
-                }
-
-                if (cleaned && cleaned !== raw) {
                     createIntentResponse(
                         "停止は済み。今の指示は「" + cleaned + "」だけ。stopツールは呼ぶな。短く復唱して実行せよ。"
                     );
                 } else {
+                    if (transcriptHasStop(raw)) sendMotorStop();
                     createIntentResponse();
                 }
                 break;
