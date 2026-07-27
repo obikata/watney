@@ -543,8 +543,9 @@
                 "日本語で自然に、親しみやすい口調で会話せよ。前の話の文脈を覚えて応答せよ。同じ文を繰り返すな。",
                 "見えるもの確認は look ツールを使え。",
                 "今の時刻・日付は必ず get_current_time を使え。web_search で時刻を調べたり推測するな。",
-                "天気・ニュース・事実確認など今の外部情報は web_search を使え。",
-                "カメラの内容と検索結果を組み合わせて答えてよい。",
+                "天気は必ず get_weather を使え。web_search で天気を調べたり推測するな。",
+                "ニュースや一般の事実確認は web_search を使え。",
+                "カメラの内容と天気・検索を組み合わせて答えてよい。",
                 "移動・停止・旋回はワトニーの担当。自分では動かない。"
             ].join(""),
             tools: [
@@ -560,8 +561,22 @@
                 },
                 {
                     type: "function",
+                    name: "get_weather",
+                    description: "今の天気を返す。天気・気温を聞かれたら必ず使う。省略時は東京。",
+                    parameters: {
+                        type: "object",
+                        properties: {
+                            place: {
+                                type: "string",
+                                description: "地名（例: 東京, 大阪, 札幌）。省略時は東京"
+                            }
+                        }
+                    }
+                },
+                {
+                    type: "function",
                     name: "look",
-                    description: "カメラで見えるものを確認。必要なら結果を検索と組み合わせて答える。",
+                    description: "カメラで見えるものを確認。必要なら結果を天気や検索と組み合わせて答える。",
                     parameters: {
                         type: "object",
                         properties: {
@@ -805,6 +820,96 @@
         }
     }
 
+    function ackFunctionCall(agent, callId, outputObj) {
+        if (!agent.ws) return;
+        agent.ws.send(JSON.stringify({
+            type: "conversation.item.create",
+            item: {
+                type: "function_call_output",
+                call_id: callId,
+                output: JSON.stringify(outputObj)
+            }
+        }));
+        agent.ws.send(JSON.stringify({ type: "response.create" }));
+    }
+
+    var WEATHER_PLACES = {
+        "東京": [35.6812, 139.7671],
+        "とうきょう": [35.6812, 139.7671],
+        "tokyo": [35.6812, 139.7671],
+        "大阪": [34.6937, 135.5023],
+        "おおさか": [34.6937, 135.5023],
+        "名古屋": [35.1815, 136.9066],
+        "札幌": [43.0618, 141.3545],
+        "福岡": [33.5904, 130.4017],
+        "横浜": [35.4437, 139.6380],
+        "京都": [35.0116, 135.7681],
+        "神戸": [34.6901, 135.1956],
+        "仙台": [38.2682, 140.8694],
+        "広島": [34.3853, 132.4553],
+        "那覇": [26.2124, 127.6809]
+    };
+
+    function resolveWeatherPlace(place) {
+        var key = String(place || "東京").trim().toLowerCase();
+        var entries = Object.keys(WEATHER_PLACES);
+        for (var i = 0; i < entries.length; i++) {
+            if (entries[i].toLowerCase() === key || key.indexOf(entries[i]) !== -1) {
+                return { name: entries[i], lat: WEATHER_PLACES[entries[i]][0], lon: WEATHER_PLACES[entries[i]][1] };
+            }
+        }
+        return { name: "東京", lat: 35.6812, lon: 139.7671 };
+    }
+
+    function weatherCodeJa(code) {
+        var c = Number(code);
+        if (c === 0) return "晴れ";
+        if (c === 1) return "ほぼ晴れ";
+        if (c === 2) return "一部くもり";
+        if (c === 3) return "くもり";
+        if (c === 45 || c === 48) return "霧";
+        if (c >= 51 && c <= 57) return "霧雨";
+        if (c >= 61 && c <= 67) return "雨";
+        if (c >= 71 && c <= 77) return "雪";
+        if (c >= 80 && c <= 82) return "にわか雨";
+        if (c >= 85 && c <= 86) return "にわか雪";
+        if (c >= 95) return "雷雨";
+        return "不明";
+    }
+
+    function fetchWeather(place, done) {
+        var loc = resolveWeatherPlace(place);
+        var url = "https://api.open-meteo.com/v1/forecast"
+            + "?latitude=" + loc.lat
+            + "&longitude=" + loc.lon
+            + "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,precipitation"
+            + "&daily=temperature_2m_max,temperature_2m_min,weather_code"
+            + "&timezone=Asia%2FTokyo"
+            + "&forecast_days=1";
+        fetch(url).then(function (res) {
+            return res.json();
+        }).then(function (data) {
+            var cur = data.current || {};
+            var daily = data.daily || {};
+            done({
+                place: loc.name,
+                timezone: "Asia/Tokyo",
+                temperature_c: cur.temperature_2m,
+                feels_like_c: cur.apparent_temperature,
+                humidity_percent: cur.relative_humidity_2m,
+                wind_speed_kmh: cur.wind_speed_10m,
+                precipitation_mm: cur.precipitation,
+                condition: weatherCodeJa(cur.weather_code),
+                weather_code: cur.weather_code,
+                today_max_c: daily.temperature_2m_max && daily.temperature_2m_max[0],
+                today_min_c: daily.temperature_2m_min && daily.temperature_2m_min[0],
+                observed_at: cur.time
+            });
+        }).catch(function (err) {
+            done({ error: String(err), place: loc.name });
+        });
+    }
+
     function handleFunctionCall(agent, event) {
         var name = event.name;
         var args = {};
@@ -826,22 +931,22 @@
                 second: "2-digit",
                 hour12: false
             };
-            var payload = {
+            ackFunctionCall(agent, event.call_id, {
                 timezone: "Asia/Tokyo",
                 iso: now.toISOString(),
                 local: now.toLocaleString("ja-JP", opts),
                 hour24: Number(now.toLocaleString("en-US", { timeZone: "Asia/Tokyo", hour: "numeric", hour12: false })),
                 minute: Number(now.toLocaleString("en-US", { timeZone: "Asia/Tokyo", minute: "numeric" }))
-            };
-            agent.ws.send(JSON.stringify({
-                type: "conversation.item.create",
-                item: {
-                    type: "function_call_output",
-                    call_id: event.call_id,
-                    output: JSON.stringify(payload)
-                }
-            }));
-            agent.ws.send(JSON.stringify({ type: "response.create" }));
+            });
+            return;
+        }
+
+        if (name === "get_weather") {
+            var weatherGen = agent.connGen;
+            fetchWeather(args.place, function (payload) {
+                if (!agent.ws || agent.connGen !== weatherGen) return;
+                ackFunctionCall(agent, event.call_id, payload);
+            });
             return;
         }
 
