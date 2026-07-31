@@ -7,6 +7,8 @@
 //   L1 (button 4): slow mode (hold)
 //   X button (button 0): toggle headlights
 //   Triangle (button 3): toggle AprilTag tracking
+//   Circle (button 1): toggle AprilTag patrol
+//   Square (button 2): toggle Play mode (follow tag 13)
 
 (function () {
     var gamepadIndex = null;
@@ -14,8 +16,10 @@
     var gamepadLightsPressed = false;
     var gamepadTrackPressed = false;
     var gamepadPatrolPressed = false;
+    var gamepadPlayPressed = false;
     var apriltagTracking = false;
     var apriltagPatrolling = false;
+    var apriltagPlaying = false;
     var frameSendInterval = null;
 
     // Deadzone for analog sticks
@@ -88,10 +92,31 @@
     }
 
     window.updateTrackingUI = updateTrackingUI;
-    function updateTrackingUI(tracking, detection, patrol) {
+    function updateTrackingUI(tracking, detection, patrol, play) {
         ensureTrackingUI();
         var badge = document.getElementById("trackingBadge");
         var info = document.getElementById("trackingInfo");
+
+        if (play && play.playing) {
+            apriltagPlaying = true;
+            apriltagPatrolling = false;
+            badge.style.display = "block";
+            badge.style.backgroundColor = "rgba(220,40,120,0.85)";
+            badge.textContent = "Play: following tag " + (play.targetId || 13) +
+                " [" + (play.state || "?") + "]";
+            info.style.display = "block";
+            if (play.detection) {
+                info.innerHTML = "ID: " + play.detection.id +
+                    " | Size: " + (play.detection.area_ratio * 100).toFixed(1) + "%";
+            } else {
+                info.innerHTML = "Looking for tag " + (play.targetId || 13) + "...";
+            }
+            syncPlayModeButton();
+            return;
+        }
+
+        apriltagPlaying = false;
+        syncPlayModeButton();
 
         if (patrol && patrol.completed) {
             // Patrol finished - all tags found
@@ -154,6 +179,18 @@
         }
     }
 
+    function syncPlayModeButton() {
+        var btn = document.getElementById("playModeButton");
+        if (!btn) return;
+        if (apriltagPlaying) {
+            btn.classList.add("active");
+            btn.title = "Play mode ON — following tag 13 (P)";
+        } else {
+            btn.classList.remove("active");
+            btn.title = "Play mode — follow tag 13 (P)";
+        }
+    }
+
     // --- Frame capture from video element ---
 
     function captureAndSendFrame() {
@@ -187,6 +224,49 @@
             frameSendInterval = null;
         }
     }
+
+    window.startAprilTagFrames = startFrameSending;
+    window.stopAprilTagFrames = stopFrameSending;
+
+    // --- Play mode toggle (follow tag 13) ---
+
+    function toggleAprilTagPlay() {
+        apriltagPlaying = !apriltagPlaying;
+        syncPlayModeButton();
+        $.ajax({
+            url: '/apriltagPlay',
+            type: "POST",
+            data: JSON.stringify({ enable: apriltagPlaying, tagId: 13 }),
+            contentType: "application/json; charset=utf-8",
+            dataType: "json"
+        }).done(function (data) {
+            apriltagPlaying = !!data.playing;
+            apriltagTracking = !!data.running;
+            apriltagPatrolling = !!data.patrolling;
+            console.log("AprilTag play: " + (apriltagPlaying ? "ON" : "OFF"));
+            updateTrackingUI(apriltagTracking, data.detection, null, data);
+            syncPlayModeButton();
+            if (apriltagPlaying) {
+                startFrameSending();
+                if (typeof sendTTS === "function") sendTTS("play start");
+            } else {
+                stopFrameSending();
+                if (typeof sendTTS === "function") sendTTS("play stop");
+            }
+        }).fail(function (xhr) {
+            apriltagPlaying = false;
+            syncPlayModeButton();
+            console.log("AprilTag play: failed", xhr && xhr.status);
+            updateTrackingUI(false, null);
+            stopFrameSending();
+            var msg = (xhr && xhr.status === 404)
+                ? "遊ぶモードAPIがありません。Watneyサーバーを再起動してください。"
+                : "遊ぶモードを開始できませんでした。";
+            alert(msg);
+        });
+    }
+
+    window.toggleAprilTagPlay = toggleAprilTagPlay;
 
     // --- Patrol toggle ---
 
@@ -262,6 +342,7 @@
         }
         var axInfo = "L(" + (gp.axes[0]||0).toFixed(1) + "," + (gp.axes[1]||0).toFixed(1) + ") R(" + (gp.axes[2]||0).toFixed(1) + "," + (gp.axes[3]||0).toFixed(1) + ")";
         var trackStr = apriltagTracking ? " | Track:ON" : "";
+        if (apriltagPlaying) trackStr = " | Play:ON";
         updateGamepadOverlay("GP: " + (pressed.length ? pressed.join(",") : "---") + " | " + axInfo + trackStr, "#0f0");
 
         // Left stick: axes[0] = X (left/right), axes[1] = Y (up/down)
@@ -314,6 +395,16 @@
             }
         } else {
             gamepadPatrolPressed = false;
+        }
+
+        // Square (button 2): toggle Play mode
+        if (gp.buttons[2] && gp.buttons[2].pressed) {
+            if (!gamepadPlayPressed) {
+                gamepadPlayPressed = true;
+                toggleAprilTagPlay();
+            }
+        } else {
+            gamepadPlayPressed = false;
         }
 
         sendKeys();

@@ -30,6 +30,12 @@ class AprilTagTracker:
         self.searchTurnSpeed = int(atConfig.get("SearchTurnSpeed", "28"))
         self.turnStepS = float(atConfig.get("TurnStepS", "0.5"))
         self.scanPauseS = float(atConfig.get("ScanPauseS", "1.5"))
+        # Play mode: follow Shun-chan (default tag 13) and keep distance by tag area
+        self.playTagId = int(atConfig.get("PlayTagId", "13"))
+        # Larger area = closer. Near = stop advancing; Far = chase again.
+        self.followNearArea = float(atConfig.get("FollowNearArea", str(self.stopThreshold)))
+        self.followFarArea = float(atConfig.get("FollowFarArea", "0.006"))
+        self.followTooCloseArea = float(atConfig.get("FollowTooCloseArea", str(self.followNearArea * 1.6)))
 
         self.detector = apriltag(self.tagFamily)
         self.lastDetection = None
@@ -42,6 +48,7 @@ class AprilTagTracker:
         self._stateStartTime = 0
         self._searchStartTime = 0
         self._targetId = None
+        self._playMode = False
 
         # Background search thread
         self._searchThread = None
@@ -57,16 +64,39 @@ class AprilTagTracker:
         self.patrolRoute = []
         self.patrolState = self.STATE_IDLE
         self._targetId = None
+        self._playMode = False
         print("AprilTag tracker started")
 
     def startPatrol(self, route):
         if not route:
             return
+        self._stopSearchCycle()
         self.running = True
+        self._playMode = False
         self.patrolRoute = route
         self.patrolIndex = 0
         self._setTarget(self.patrolRoute[0])
         print(f"Patrol started: route={route}")
+
+    def startPlayMode(self, tagId=None):
+        """Follow a single tag (default PlayTagId / 13) and keep a following distance.
+
+        No spin-search: wait for the tag to appear, then follow. If lost, stop and wait.
+        """
+        if tagId is None:
+            tagId = self.playTagId
+        self._stopSearchCycle()
+        self.running = True
+        self._playMode = True
+        self.patrolRoute = []
+        self.patrolIndex = 0
+        self.patrolState = self.STATE_APPROACHING
+        self._targetId = int(tagId)
+        self._searchStartTime = time.time()
+        self.lastDetection = None
+        self._lostCount = 0
+        self.motorController.setBearing("0", False)
+        print(f"Play mode started: following tag {self._targetId} (no search spin)")
 
     def _setTarget(self, tagId):
         self._targetId = tagId
@@ -143,26 +173,32 @@ class AprilTagTracker:
         self.patrolRoute = []
         self.patrolState = self.STATE_IDLE
         self._targetId = None
+        self._playMode = False
         print("AprilTag tracker stopped")
 
     def isRunning(self):
         return self.running
 
     def isPatrolling(self):
-        return self.running and len(self.patrolRoute) > 0
+        return self.running and len(self.patrolRoute) > 0 and not self._playMode
+
+    def isPlaying(self):
+        return self.running and self._playMode
 
     def getStatus(self):
         completed = (not self.running and len(self.patrolRoute) > 0
-                     and self.patrolIndex >= len(self.patrolRoute))
+                     and self.patrolIndex >= len(self.patrolRoute) and not self._playMode)
         return {
             "running": self.running,
             "patrolling": self.isPatrolling(),
+            "playing": self.isPlaying(),
             "completed": completed,
             "state": self.patrolState,
             "targetId": self._targetId,
             "route": self.patrolRoute,
             "routeIndex": self.patrolIndex,
             "detection": self.lastDetection,
+            "playTagId": self.playTagId,
         }
 
     def getLastDetection(self):
@@ -191,7 +227,9 @@ class AprilTagTracker:
         det_ids = [d['id'] for d in detections] if detections else []
         print(f"Frame: {w}x{h} tags={det_ids} target={self._targetId} state={self.patrolState}", flush=True)
 
-        if self.isPatrolling():
+        if self.isPlaying():
+            self._processPlayFrame(detections, w, h)
+        elif self.isPatrolling():
             self._processPatrolFrame(detections, w, h)
         else:
             self._processTrackFrame(detections, w, h)
@@ -272,6 +310,81 @@ class AprilTagTracker:
             elapsed = now - self._stateStartTime
             if elapsed >= self.arrivedPause:
                 self._advancePatrol()
+
+    def _processPlayFrame(self, detections, w, h):
+        """Follow target tag when visible; if lost, stop and wait (never spin-search)."""
+        if self._isManualOverride():
+            target = self._findTarget(detections)
+            if target:
+                self._updateDetectionInfo(target, w, h)
+            return
+
+        # Ensure any leftover search spin from other modes is stopped
+        if self.patrolState in (self.STATE_TURNING, self.STATE_SCANNING):
+            self._stopSearchCycle()
+            self.motorController.setBearing("0", False)
+            self.patrolState = self.STATE_APPROACHING
+
+        target = self._findTarget(detections)
+        if target:
+            self._lostCount = 0
+            self.patrolState = self.STATE_APPROACHING
+            self._followTag(target, w, h)
+        else:
+            self._lostCount += 1
+            if self._lostCount >= self._lostThreshold:
+                self._lostCount = self._lostThreshold  # stay latched; no search spin
+                self.motorController.setBearing("0", False)
+                self.lastDetection = None
+                print(f"Play: tag {self._targetId} lost — waiting (no spin)")
+
+    def _followTag(self, detection, frameW, frameH):
+        """Maintain distance to target using tag area ratio."""
+        frameArea = frameW * frameH
+        tagArea = self._tagArea(detection)
+        areaRatio = tagArea / frameArea
+        center = detection['center']
+        offset = (center[0] - frameW / 2) / (frameW / 2)
+
+        self._updateDetectionInfo(detection, frameW, frameH)
+
+        if self._isManualOverride():
+            return
+
+        # Priority: face the tag if far off-center
+        if offset < -0.35:
+            self.motorController.setBearing("w", True)
+            print(f"Play: turn left offset={offset:.2f} area={areaRatio:.3f}")
+            return
+        if offset > 0.35:
+            self.motorController.setBearing("e", True)
+            print(f"Play: turn right offset={offset:.2f} area={areaRatio:.3f}")
+            return
+
+        if areaRatio >= self.followTooCloseArea:
+            self.motorController.setBearing("s", True)
+            print(f"Play: too close, reverse area={areaRatio:.3f}")
+        elif areaRatio >= self.followNearArea:
+            self.motorController.setBearing("0", False)
+            print(f"Play: hold near area={areaRatio:.3f}")
+        elif areaRatio <= self.followFarArea:
+            if offset < -0.2:
+                bearing = "nw"
+            elif offset > 0.2:
+                bearing = "ne"
+            else:
+                bearing = "n"
+            self.motorController.setBearing(bearing, self.slowApproach)
+            print(f"Play: chase bearing={bearing} area={areaRatio:.3f}")
+        else:
+            # Sweet spot — only nudge heading
+            if abs(offset) > 0.2:
+                bearing = "w" if offset < 0 else "e"
+                self.motorController.setBearing(bearing, True)
+                print(f"Play: center bearing={bearing} area={areaRatio:.3f}")
+            else:
+                self.motorController.setBearing("0", False)
+                print(f"Play: sweet spot area={areaRatio:.3f}")
 
     def _findTarget(self, detections):
         if not detections:

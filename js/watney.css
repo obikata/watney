@@ -90,6 +90,12 @@ div.wButton:active {
     transform: scale(0.93);
 }
 
+div#playModeButton.active {
+    background: rgba(233, 30, 99, 0.55);
+    border-color: rgba(244, 143, 177, 0.8);
+    color: white;
+}
+
 div.wButton > i {
     font-size: 20px;
     line-height: 1;

@@ -548,7 +548,8 @@
                 "あなたはワトニー。移動とローバー本体の状態担当。名乗らなくてよい。",
                 "日本語で話せ。英語に切り替えない。同じ文を繰り返すな。",
                 "移動の復唱は短く（例: 前進します／はい）。",
-                "移動・曲がる・停止・ぐるぐる・パトロールは対応ツールを呼べ。",
+                "移動・曲がる・停止・ぐるぐる・パトロール・遊ぶ（追いかけ）は対応ツールを呼べ。",
+                "あそぼう・追いかけ・ついてきて・しゅんちゃん追いかけて は play(start)。遊ぶのやめては play(stop)。",
                 "バッテリー・充電・WiFi・CPUなど機体の状態は get_rover_status を使え。残量はパーセントで簡潔に伝えよ。",
                 "カメラや雑談・天気・調べものはグロックの担当。",
                 "left/right は短く曲がる。spin はぐるぐるなど連続回転のみ。"
@@ -576,6 +577,18 @@
                     type: "function",
                     name: "patrol",
                     description: "パトロール開始/停止",
+                    parameters: {
+                        type: "object",
+                        properties: {
+                            action: { type: "string", enum: ["start", "stop"] }
+                        },
+                        required: ["action"]
+                    }
+                },
+                {
+                    type: "function",
+                    name: "play",
+                    description: "遊ぶモード。しゅんちゃん（AprilTag 13）を追いかける。あそぼう／追いかけ／ついてきてで開始。",
                     parameters: {
                         type: "object",
                         properties: {
@@ -1065,7 +1078,14 @@
             return;
         }
 
-        // move / spin / patrol
+        // move / spin / patrol / play
+        if (name === "play") {
+            if (args && args.action === "start" && typeof window.startAprilTagFrames === "function") {
+                window.startAprilTagFrames();
+            } else if (args && args.action === "stop" && typeof window.stopAprilTagFrames === "function") {
+                window.stopAprilTagFrames();
+            }
+        }
         $.ajax({
             url: "/voiceAgentAction",
             type: "POST",
