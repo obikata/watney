@@ -288,10 +288,13 @@ async def voiceAgentAction(request):
         if aprilTagTracker:
             if args.get("action") == "start":
                 tag_id = args.get("tagId")
+                role = args.get("role")
+                kwargs = {}
                 if tag_id is not None:
-                    aprilTagTracker.startPlayMode(int(tag_id))
-                else:
-                    aprilTagTracker.startPlayMode()
+                    kwargs["tagId"] = int(tag_id)
+                if role in ("chase", "flee"):
+                    kwargs["role"] = role
+                aprilTagTracker.startPlayMode(**kwargs)
             else:
                 aprilTagTracker.stop()
 
@@ -360,17 +363,20 @@ async def apriltagPatrol(request):
 
 @routes.post("/apriltagPlay")
 async def apriltagPlay(request):
-    """Play mode: follow Shun-chan (default AprilTag 13) and keep distance."""
+    """おにごっこ: chase (Watney=oni) or flee (Shun-chan=oni). Default tag 13."""
     if aprilTagTracker is None:
         return web.Response(status=503, text="AprilTag tracker not available")
     playObj = await request.json()
     enable = bool(playObj.get('enable', False))
     if enable:
         tag_id = playObj.get('tagId')
+        role = playObj.get('role')
+        kwargs = {}
         if tag_id is not None:
-            aprilTagTracker.startPlayMode(int(tag_id))
-        else:
-            aprilTagTracker.startPlayMode()
+            kwargs["tagId"] = int(tag_id)
+        if role in ("chase", "flee"):
+            kwargs["role"] = role
+        aprilTagTracker.startPlayMode(**kwargs)
     else:
         aprilTagTracker.stop()
     return web.json_response(aprilTagTracker.getStatus())
@@ -383,7 +389,9 @@ async def apriltagFrame(request):
     frameObj = await request.json()
     imageBase64 = frameObj.get('image', '')
     if imageBase64:
-        aprilTagTracker.processFrame(imageBase64)
+        # OpenCV検出は重いのでスレッドへ（イベントループを塞がない）
+        loop = asyncio.get_event_loop()
+        await loop.run_in_executor(None, aprilTagTracker.processFrame, imageBase64)
     return web.Response(text="OK")
 
 
@@ -608,8 +616,8 @@ def executeVoiceAction(action):
             aprilTagTracker.stop()
     elif action == "play_start":
         if aprilTagTracker:
-            aprilTagTracker.startPlayMode()
-            sayJapanese("あそぼう！")
+            # startPlayMode speaks its own intro
+            aprilTagTracker.startPlayMode(role="chase")
     elif action == "play_stop":
         if aprilTagTracker:
             aprilTagTracker.stop()

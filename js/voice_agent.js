@@ -6,6 +6,9 @@
     var audioContext = null;
     var mediaStream = null;
     var audioProcessor = null;
+    var micSourceNode = null;
+    var micSilentGain = null;
+    var micGraphLive = false;
     var audioBuffer = [];
     var micSending = false;
     var micInterval = null;
@@ -304,6 +307,49 @@
     }
 
     // --- Shared mic ---
+    // ScriptProcessor を常時つなぐとメインスレッドが忙しくなり、
+    // WebRTC映像の canvas キャプチャ（AprilTag）が黒/空になるので、
+    // Space で話している間だけグラフを接続する。
+    function ensureMicNodes() {
+        if (!audioContext || !mediaStream) return false;
+        if (!micSourceNode) {
+            micSourceNode = audioContext.createMediaStreamSource(mediaStream);
+        }
+        if (!audioProcessor) {
+            audioProcessor = audioContext.createScriptProcessor(4096, 1, 1);
+            audioProcessor.onaudioprocess = function (e) {
+                if (!micSending) return;
+                audioBuffer.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+            };
+        }
+        if (!micSilentGain) {
+            micSilentGain = audioContext.createGain();
+            micSilentGain.gain.value = 0;
+        }
+        return true;
+    }
+
+    function connectMicCapture() {
+        if (micGraphLive) return;
+        if (!ensureMicNodes()) return;
+        try {
+            micSourceNode.connect(audioProcessor);
+            audioProcessor.connect(micSilentGain);
+            micSilentGain.connect(audioContext.destination);
+            micGraphLive = true;
+        } catch (e) {
+            console.log("connectMicCapture failed", e);
+        }
+    }
+
+    function disconnectMicCapture() {
+        if (!micGraphLive) return;
+        try { micSourceNode.disconnect(); } catch (e) {}
+        try { audioProcessor.disconnect(); } catch (e) {}
+        try { micSilentGain.disconnect(); } catch (e) {}
+        micGraphLive = false;
+    }
+
     function currentListenWs() {
         var a = agents[listeningAgentId || activeAgentId];
         return a && a.ws;
@@ -441,7 +487,11 @@
             if (!agent.ws) return;
             var response = {};
             if (extraInstructions) {
-                response.instructions = agent.instructions + extraInstructions;
+                if (options && options.replaceInstructions) {
+                    response.instructions = extraInstructions;
+                } else {
+                    response.instructions = agent.instructions + extraInstructions;
+                }
             }
             if (options && options.toolChoice) {
                 response.tool_choice = options.toolChoice;
@@ -548,8 +598,8 @@
                 "あなたはワトニー。移動とローバー本体の状態担当。名乗らなくてよい。",
                 "日本語で話せ。英語に切り替えない。同じ文を繰り返すな。",
                 "移動の復唱は短く（例: 前進します／はい）。",
-                "移動・曲がる・停止・ぐるぐる・パトロール・遊ぶ（追いかけ）は対応ツールを呼べ。",
-                "あそぼう・追いかけ・ついてきて・しゅんちゃん追いかけて は play(start)。遊ぶのやめては play(stop)。",
+                "移動・曲がる・停止・ぐるぐる・パトロール・おにごっこ／遊ぶ は対応ツールを呼べ。",
+                "あそぼう・おにごっこ・追いかけ は play(start)。逃げる／しゅんちゃんが鬼 は play(start, role=flee)。やめては play(stop)。",
                 "バッテリー・充電・WiFi・CPUなど機体の状態は get_rover_status を使え。残量はパーセントで簡潔に伝えよ。",
                 "カメラや雑談・天気・調べものはグロックの担当。",
                 "left/right は短く曲がる。spin はぐるぐるなど連続回転のみ。"
@@ -588,11 +638,12 @@
                 {
                     type: "function",
                     name: "play",
-                    description: "遊ぶモード。しゅんちゃん（AprilTag 13）を追いかける。あそぼう／追いかけ／ついてきてで開始。",
+                    description: "おにごっこ。chase=ワトニーが鬼でしゅんちゃん（tag13）を追う。flee=しゅんちゃんが鬼で逃げる。つかまると役が入れ替わる。",
                     parameters: {
                         type: "object",
                         properties: {
-                            action: { type: "string", enum: ["start", "stop"] }
+                            action: { type: "string", enum: ["start", "stop"] },
+                            role: { type: "string", enum: ["chase", "flee"] }
                         },
                         required: ["action"]
                     }
@@ -697,16 +748,19 @@
         micStartTime = Date.now();
         audioBuffer = [];
         audioSent = false;
+        connectMicCapture();
         showStatus("🎤 " + activeLabel(), "#f44");
         prepareListeningAgent(function () {
             if (!talkArmed || !voiceAgentActive) return;
             micSending = true;
+            connectMicCapture();
         });
     }
 
     function stopTalking() {
         talkArmed = false;
         if (!micSending) {
+            disconnectMicCapture();
             hideStatus();
             return;
         }
@@ -716,6 +770,7 @@
         var agent = agents[listeningAgentId];
         var ws = agent && agent.ws;
         flushLocalAudioToServer(ws);
+        disconnectMicCapture();
         audioGen += 1;
         audioBuffer = [];
 
@@ -882,6 +937,9 @@
                 if (isMuted) {
                     agent.muteResponseId = null;
                     if (agent.resetEachTurn) agent.deleteConversation();
+                } else if (agent.clearPhraseOnly) {
+                    agent.clearPhraseOnly = false;
+                    agent.deleteConversation();
                 }
                 break;
             case "conversation.item.input_audio_transcription.completed":
@@ -1123,18 +1181,21 @@
                 }
             });
             audioContext = new AudioContext({ sampleRate: SAMPLE_RATE });
+            micSourceNode = null;
+            audioProcessor = null;
+            micSilentGain = null;
+            micGraphLive = false;
+            // マイクグラフはまだ接続しない（AprilTag用の映像キャプチャを守る）
+            ensureMicNodes();
 
-            var source = audioContext.createMediaStreamSource(mediaStream);
-            audioProcessor = audioContext.createScriptProcessor(4096, 1, 1);
-            source.connect(audioProcessor);
-            var silentGain = audioContext.createGain();
-            silentGain.gain.value = 0;
-            audioProcessor.connect(silentGain);
-            silentGain.connect(audioContext.destination);
-            audioProcessor.onaudioprocess = function (e) {
-                if (!micSending) return;
-                audioBuffer.push(new Float32Array(e.inputBuffer.getChannelData(0)));
-            };
+            // getUserMedia 後に映像が止まることがあるので再生を促す
+            var vid = document.getElementById("vid");
+            if (vid && vid.paused) {
+                try { vid.play(); } catch (e) {}
+            }
+            if (typeof window.ensureAprilTagFrames === "function") {
+                window.ensureAprilTagFrames();
+            }
 
             initAgents();
             activeAgentId = "watney";
@@ -1146,6 +1207,9 @@
                 pending -= 1;
                 if (pending <= 0) {
                     startMicStream();
+                    if (typeof window.ensureAprilTagFrames === "function") {
+                        window.ensureAprilTagFrames();
+                    }
                     showStatusTemp("準備OK ワトニー/グロック (Space)", "#0f0", 3000);
                 }
             }
@@ -1162,14 +1226,22 @@
         micSending = false;
         clearTranscriptWait();
         stopMicStream();
+        disconnectMicCapture();
         if (agents.watney) agents.watney.disconnect();
         if (agents.grok) agents.grok.disconnect();
         if (mediaStream) { mediaStream.getTracks().forEach(function (t) { t.stop(); }); mediaStream = null; }
         if (audioContext) { audioContext.close(); audioContext = null; }
+        micSourceNode = null;
+        audioProcessor = null;
+        micSilentGain = null;
+        micGraphLive = false;
         nextPlayTime = 0;
         updateButton();
         hideStatus();
         if (chatLog) chatLog.style.display = "none";
+        if (typeof window.ensureAprilTagFrames === "function") {
+            window.ensureAprilTagFrames();
+        }
     }
 
     function toggleVoiceAgent() {
@@ -1196,4 +1268,45 @@
     });
 
     window.toggleVoiceCommand = toggleVoiceAgent;
+
+    // 指定文言だけ読み上げ（重複・御用ですか等を足させない）
+    var lastVoicePhrase = "";
+    var lastVoicePhraseAt = 0;
+    window.sayVoicePhrase = function (phrase) {
+        if (!phrase) return;
+        if (!voiceAgentActive || !apiKey) {
+            console.log("sayVoicePhrase: voice agent off — press G first:", phrase);
+            return;
+        }
+        var now = Date.now();
+        if (phrase === lastVoicePhrase && (now - lastVoicePhraseAt) < 8000) {
+            console.log("sayVoicePhrase: skip duplicate", phrase);
+            return;
+        }
+        lastVoicePhrase = phrase;
+        lastVoicePhraseAt = now;
+        if (!agents.watney) initAgents();
+        var agent = agents.watney;
+        var instructions =
+            "読み上げ専用。次の【文言】をちょうど1回だけ声に出せ。2回言ってはいけない。繰り返すな。" +
+            "前後に言葉を足すな。了解・御用・はい・何かあったら・教えてね等は絶対禁止。" +
+            "説明禁止。ツール禁止。沈黙も禁止。出力は【文言】1回のみ。\n【文言】" + phrase;
+        ensureAgentConnected(agent, function () {
+            try { agent.cancelResponse(); } catch (e) {}
+            try { agent.deleteConversation(); } catch (e) {}
+            agent.clearPhraseOnly = true;
+            agent.ws.send(JSON.stringify({
+                type: "conversation.item.create",
+                item: {
+                    type: "message",
+                    role: "user",
+                    content: [{ type: "input_text", text: "【文言】を1回だけ読め。繰り返すな。" }]
+                }
+            }));
+            agent.createResponse(instructions, {
+                toolChoice: "none",
+                replaceInstructions: true
+            });
+        });
+    };
 })();

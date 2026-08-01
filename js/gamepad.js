@@ -102,14 +102,27 @@
             apriltagPatrolling = false;
             badge.style.display = "block";
             badge.style.backgroundColor = "rgba(220,40,120,0.85)";
-            badge.textContent = "Play: following tag " + (play.targetId || 13) +
-                " [" + (play.state || "?") + "]";
+            var oniLabel = (play.oni === "shun") ? "しゅんちゃん" : "ワトニー";
+            var roleLabel = (play.role === "flee") ? "にげる" : "おいかける";
+            if (play.catching) {
+                badge.textContent = "つかまえた！ つぎは鬼:" +
+                    ((play.oni === "shun") ? "しゅんちゃん" : "ワトニー");
+            } else {
+                badge.textContent = "おにごっこ 鬼:" + oniLabel + " (" + roleLabel + ")";
+            }
             info.style.display = "block";
             if (play.detection) {
                 info.innerHTML = "ID: " + play.detection.id +
                     " | Size: " + (play.detection.area_ratio * 100).toFixed(1) + "%";
             } else {
-                info.innerHTML = "Looking for tag " + (play.targetId || 13) + "...";
+                info.innerHTML = "タグ " + (play.targetId || 13) + " をまってるよ…";
+            }
+            if (play.announce && typeof window.sayVoicePhrase === "function") {
+                // heartbeat と API 応答の二重発火をクライアント側でも抑止
+                if (play.announce !== window._lastPlayAnnounce) {
+                    window._lastPlayAnnounce = play.announce;
+                    window.sayVoicePhrase(play.announce);
+                }
             }
             syncPlayModeButton();
             return;
@@ -192,30 +205,54 @@
     }
 
     // --- Frame capture from video element ---
+    var frameCanvas = null;
+    var frameInFlight = false;
 
     function captureAndSendFrame() {
+        if (frameInFlight) return;
         var video = document.getElementById("vid");
-        if (!video || video.videoWidth === 0) return;
+        // HAVE_CURRENT_DATA=2 — ボイスエージェント起動後も実フレームを待つ
+        if (!video || video.videoWidth === 0 || video.readyState < 2) return;
 
-        var canvas = document.createElement("canvas");
-        canvas.width = 640;
-        canvas.height = 480;
-        var ctx = canvas.getContext("2d");
-        ctx.drawImage(video, 0, 0, 640, 480);
-        var dataUrl = canvas.toDataURL("image/jpeg", 0.7);
-        var base64 = dataUrl.split(",")[1];
+        if (!frameCanvas) {
+            frameCanvas = document.createElement("canvas");
+            frameCanvas.width = 640;
+            frameCanvas.height = 480;
+        }
+        var ctx = frameCanvas.getContext("2d");
 
-        $.ajax({
-            url: '/apriltagFrame',
-            type: "POST",
-            data: JSON.stringify({ image: base64 }),
-            contentType: "application/json; charset=utf-8"
-        });
+        function sendDrawnFrame() {
+            try {
+                ctx.drawImage(video, 0, 0, 640, 480);
+            } catch (e) {
+                return;
+            }
+            var dataUrl = frameCanvas.toDataURL("image/jpeg", 0.85);
+            var base64 = dataUrl.split(",")[1];
+            if (!base64 || base64.length < 2000) return;
+
+            frameInFlight = true;
+            $.ajax({
+                url: '/apriltagFrame',
+                type: "POST",
+                data: JSON.stringify({ image: base64 }),
+                contentType: "application/json; charset=utf-8"
+            }).always(function () {
+                frameInFlight = false;
+            });
+        }
+
+        // 映像の描画と同期してキャプチャ（空フレームを減らしやすい）
+        if (typeof video.requestVideoFrameCallback === "function") {
+            video.requestVideoFrameCallback(function () { sendDrawnFrame(); });
+        } else {
+            requestAnimationFrame(sendDrawnFrame);
+        }
     }
 
     function startFrameSending() {
         if (frameSendInterval) return;
-        frameSendInterval = setInterval(captureAndSendFrame, 500);
+        frameSendInterval = setInterval(captureAndSendFrame, 400);
     }
 
     function stopFrameSending() {
@@ -223,12 +260,21 @@
             clearInterval(frameSendInterval);
             frameSendInterval = null;
         }
+        frameInFlight = false;
+    }
+
+    function ensureAprilTagFrames() {
+        if (apriltagPlaying || apriltagPatrolling || apriltagTracking) {
+            stopFrameSending();
+            startFrameSending();
+        }
     }
 
     window.startAprilTagFrames = startFrameSending;
     window.stopAprilTagFrames = stopFrameSending;
+    window.ensureAprilTagFrames = ensureAprilTagFrames;
 
-    // --- Play mode toggle (follow tag 13) ---
+    // --- Play / おにごっこ (tag 13) ---
 
     function toggleAprilTagPlay() {
         apriltagPlaying = !apriltagPlaying;
@@ -236,19 +282,18 @@
         $.ajax({
             url: '/apriltagPlay',
             type: "POST",
-            data: JSON.stringify({ enable: apriltagPlaying, tagId: 13 }),
+            data: JSON.stringify({ enable: apriltagPlaying, tagId: 13, role: "chase" }),
             contentType: "application/json; charset=utf-8",
             dataType: "json"
         }).done(function (data) {
             apriltagPlaying = !!data.playing;
             apriltagTracking = !!data.running;
             apriltagPatrolling = !!data.patrolling;
-            console.log("AprilTag play: " + (apriltagPlaying ? "ON" : "OFF"));
+            console.log("AprilTag onigokko: " + (apriltagPlaying ? "ON" : "OFF"), data.role);
             updateTrackingUI(apriltagTracking, data.detection, null, data);
             syncPlayModeButton();
             if (apriltagPlaying) {
                 startFrameSending();
-                if (typeof sendTTS === "function") sendTTS("play start");
             } else {
                 stopFrameSending();
                 if (typeof sendTTS === "function") sendTTS("play stop");
