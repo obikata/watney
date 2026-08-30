@@ -29,6 +29,8 @@
     var CAMERA_UTTERANCE_RE = /カメラ|見える|見て|みえる|みて/;
     var ROVER_STATUS_RE = /バッテリー|ばってりー|電池|残量|充電|wifi|ワイファイ|信号|cpu|シーピーユー/i;
     var LEADING_STOP_RE = /^(?:ストップ|すとっぷ|停止する|とまれ|止まって|止めて|stop)[。．\.!！、,\s]+|^停止[。．\.!！、,\s]+/i;
+    var INTRO_RE = /自己紹介|じこしょうかい|紹介して|名乗って|なまえは|お名前|お前は誰|きみはだれ|あなたはだれ|だれ？|誰？|だれだ|誰だ|自己紹介して/i;
+    var WATNEY_INTRO = "こんにちは！家庭探査ローバーのワトニーだよ。移動したり、カメラで周りを見たり、いろんなお手伝いができるんだ。よろしくね！";
 
     var activeAgentId = "watney";
     var listeningAgentId = null;
@@ -186,6 +188,10 @@
 
     function isRoverStatusRequest(t) {
         return ROVER_STATUS_RE.test(String(t || ""));
+    }
+
+    function isIntroRequest(t) {
+        return INTRO_RE.test(String(t || ""));
     }
 
     function readRoverStatus() {
@@ -551,11 +557,13 @@
                 "前進", "後進", "とまれ", "みぎ", "ひだり",
                 "ぐるぐる", "パトロール", "おにごっこ", "ワトニー",
                 "バッテリー", "残量", "充電",
-                "カメラ", "見て", "天気", "何時", "ニュース"
+                "カメラ", "見て", "天気", "何時", "ニュース", "自己紹介"
             ],
             instructions: [
-                "あなたはワトニー。ローバーの全部を一人で担当する。名乗らなくてよい。",
+                "あなたはワトニー。ローバーのお友だち。名乗らなくてよい。",
                 "日本語で自然に、親しみやすい口調で話せ。英語に切り替えない。同じ文を繰り返すな。",
+                "「ローバーの全部を一人で担当」など役割説明はしゃべるな。",
+                "自己紹介を求められたら、次の一文だけ言え「こんにちは！家庭探査ローバーのワトニーだよ。移動したり、カメラで周りを見たり、いろんなお手伝いができるんだ。よろしくね！」。前後に言葉を足すな。",
                 "移動の復唱は短く（例: 前進します／はい）。",
                 "移動・曲がる・停止・ぐるぐる・パトロール・おにごっこ／遊ぶ は対応ツールを呼べ。",
                 "あそぼう・おにごっこ・追いかけ は play(start)。逃げる／しゅんちゃんが鬼 は play(start, role=flee)。やめては play(stop)。",
@@ -565,8 +573,7 @@
                 "天気は必ず get_weather を使え。web_search で天気を調べたり推測するな。",
                 "ニュースや一般の事実確認は web_search を使え。",
                 "カメラの内容と天気・検索を組み合わせて答えてよい。",
-                "left/right は短く曲がる。spin はぐるぐるなど連続回転のみ。",
-                "グロックという別担当はいない。全部自分でやれ。"
+                "left/right は短く曲がる。spin はぐるぐるなど連続回転のみ。"
             ].join(""),
             tools: [
                 {
@@ -783,6 +790,14 @@
 
     function dispatchToAgent(agent, raw, cleaned, useListeningAudio) {
         // すべてワトニーが担当
+        if (isIntroRequest(raw)) {
+            if (typeof window.sayVoicePhrase === "function") {
+                window.sayVoicePhrase(WATNEY_INTRO);
+            } else {
+                sayBriefPhrase(agent, WATNEY_INTRO, useListeningAudio);
+            }
+            return;
+        }
         if (transcriptIsStopOnly(raw)) {
             sendMotorStop();
             sayBriefPhrase(agent, "はい", useListeningAudio);
