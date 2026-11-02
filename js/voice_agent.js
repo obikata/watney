@@ -31,6 +31,8 @@
     var LEADING_STOP_RE = /^(?:ストップ|すとっぷ|停止する|とまれ|止まって|止めて|stop)[。．\.!！、,\s]+|^停止[。．\.!！、,\s]+/i;
     var INTRO_RE = /自己紹介|じこしょうかい|紹介して|名乗って|なまえは|お名前|お前は誰|きみはだれ|あなたはだれ|だれ？|誰？|だれだ|誰だ|自己紹介して/i;
     var WATNEY_INTRO = "こんにちは！家庭探査ローバーのワトニーだよ。移動したり、カメラで周りを見たり、いろんなお手伝いができるんだ。よろしくね！";
+    var SPECIALTY_RE = /得意技|とくいわざ|特技|とくぎ|得意なこと|とくいなこと|得意な技/i;
+    var WATNEY_SPECIALTY = "ぐるぐるだよ！";
 
     var activeAgentId = "watney";
     var listeningAgentId = null;
@@ -192,6 +194,10 @@
 
     function isIntroRequest(t) {
         return INTRO_RE.test(String(t || ""));
+    }
+
+    function isSpecialtyRequest(t) {
+        return SPECIALTY_RE.test(String(t || ""));
     }
 
     function readRoverStatus() {
@@ -557,13 +563,14 @@
                 "前進", "後進", "とまれ", "みぎ", "ひだり",
                 "ぐるぐる", "パトロール", "おにごっこ", "ワトニー",
                 "バッテリー", "残量", "充電",
-                "カメラ", "見て", "天気", "何時", "ニュース", "自己紹介"
+                "カメラ", "見て", "天気", "何時", "ニュース", "自己紹介", "得意技"
             ],
             instructions: [
                 "あなたはワトニー。ローバーのお友だち。名乗らなくてよい。",
                 "日本語で自然に、親しみやすい口調で話せ。英語に切り替えない。同じ文を繰り返すな。",
                 "「ローバーの全部を一人で担当」など役割説明はしゃべるな。",
                 "自己紹介を求められたら、次の一文だけ言え「こんにちは！家庭探査ローバーのワトニーだよ。移動したり、カメラで周りを見たり、いろんなお手伝いができるんだ。よろしくね！」。前後に言葉を足すな。",
+                "得意技・特技を聞かれたら、次の一文だけ言え「ぐるぐるだよ！」。前後に言葉を足すな。回らなくてよい。",
                 "移動の復唱は短く（例: 前進します／はい）。",
                 "移動・曲がる・停止・ぐるぐる・パトロール・おにごっこ／遊ぶ は対応ツールを呼べ。",
                 "あそぼう・おにごっこ・追いかけ は play(start)。逃げる／しゅんちゃんが鬼 は play(start, role=flee)。やめては play(stop)。",
@@ -795,6 +802,14 @@
                 window.sayVoicePhrase(WATNEY_INTRO);
             } else {
                 sayBriefPhrase(agent, WATNEY_INTRO, useListeningAudio);
+            }
+            return;
+        }
+        if (isSpecialtyRequest(raw)) {
+            if (typeof window.sayVoicePhrase === "function") {
+                window.sayVoicePhrase(WATNEY_SPECIALTY);
+            } else {
+                sayBriefPhrase(agent, WATNEY_SPECIALTY, useListeningAudio);
             }
             return;
         }
