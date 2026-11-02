@@ -560,7 +560,7 @@
             voice: "rex",
             resetEachTurn: false,
             keyterms: [
-                "前進", "後進", "とまれ", "みぎ", "ひだり",
+                "前進", "後進", "とまれ", "みぎ", "ひだり", "ななめ", "斜め",
                 "ぐるぐる", "パトロール", "おにごっこ", "ワトニー",
                 "バッテリー", "残量", "充電",
                 "カメラ", "見て", "天気", "何時", "ニュース", "自己紹介", "得意技"
@@ -580,17 +580,17 @@
                 "天気は必ず get_weather を使え。web_search で天気を調べたり推測するな。",
                 "ニュースや一般の事実確認は web_search を使え。",
                 "カメラの内容と天気・検索を組み合わせて答えてよい。",
-                "left/right は短く曲がる。spin はぐるぐるなど連続回転のみ。"
+                "left/right は短く曲がる。ななめ・斜め前は forward_left / forward_right。ななめ後ろは backward_left / backward_right。spin はぐるぐるなど連続回転のみ。"
             ].join(""),
             tools: [
                 {
                     type: "function",
                     name: "move",
-                    description: "ローバーを動かす。left/right は約1秒。forward/backward は止まれまで。stop で停止。",
+                    description: "ローバーを動かす。left/right は約1秒。forward/backward/forward_left/forward_right/backward_left/backward_right は止まれまで。斜めは forward_left 等。stop で停止。",
                     parameters: {
                         type: "object",
                         properties: {
-                            direction: { type: "string", enum: ["forward", "backward", "left", "right", "stop"] }
+                            direction: { type: "string", enum: ["forward", "backward", "forward_left", "forward_right", "backward_left", "backward_right", "left", "right", "stop"] }
                         },
                         required: ["direction"]
                     }
