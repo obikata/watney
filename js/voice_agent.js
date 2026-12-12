@@ -21,18 +21,25 @@
     var INTENT_FALLBACK_MS = 1500;
     var MIN_TALK_MS = 300;
 
-    var WATNEY_RE = /ワトニー|わとにー|watney/i;
+    var WATNEY_RE = /ワトニー|わとにー|watney|왓니|沃特尼/i;
     var GROK_RE = /グロック|ぐろっく|grok/i;
 
-    var STOP_UTTERANCE_RE = /とまれ|止まって|止めて|ストップ|すとっぷ|停止|ていし|\bstop\b/i;
-    var MOTION_UTTERANCE_RE = /前進|後進|ぜんしん|こうしん|みぎ|ひだり|右|左|ぐるぐる|回って|回転|まえに|前に|後ろ|うしろ|下が|パトロール/;
-    var CAMERA_UTTERANCE_RE = /カメラ|見える|見て|みえる|みて/;
-    var ROVER_STATUS_RE = /バッテリー|ばってりー|電池|残量|充電|wifi|ワイファイ|信号|cpu|シーピーユー/i;
-    var LEADING_STOP_RE = /^(?:ストップ|すとっぷ|停止する|とまれ|止まって|止めて|stop)[。．\.!！、,\s]+|^停止[。．\.!！、,\s]+/i;
-    var INTRO_RE = /自己紹介|じこしょうかい|紹介して|名乗って|なまえは|お名前|お前は誰|きみはだれ|あなたはだれ|だれ？|誰？|だれだ|誰だ|自己紹介して/i;
-    var WATNEY_INTRO = "こんにちは！家庭探査ローバーのワトニーだよ。移動したり、カメラで周りを見たり、いろんなお手伝いができるんだ。よろしくね！";
-    var SPECIALTY_RE = /得意技|とくいわざ|特技|とくぎ|得意なこと|とくいなこと|得意な技/i;
-    var WATNEY_SPECIALTY = "ぐるぐるだよ！";
+    var STOP_UTTERANCE_RE = /とまれ|止まって|止めて|ストップ|すとっぷ|停止|ていし|\bstop\b|멈춰|停/i;
+    var MOTION_UTTERANCE_RE = /前進|後進|ぜんしん|こうしん|みぎ|ひだり|右|左|ぐるぐる|回って|回転|まえに|前に|後ろ|うしろ|下が|パトロール|forward|back|left|right|spin|patrol|전진|후진|순찰|前进|后退|巡逻/;
+    var CAMERA_UTTERANCE_RE = /カメラ|見える|見て|みえる|みて|look|camera|카메라|봐|相机|看/;
+    var ROVER_STATUS_RE = /バッテリー|ばってりー|電池|残量|充電|wifi|ワイファイ|信号|cpu|シーピーユー|battery|charge|배터리|电池/i;
+    var LEADING_STOP_RE = /^(?:ストップ|すとっぷ|停止する|とまれ|止まって|止めて|stop|멈춰|停下)[。．\.!！、,\s]+|^停止[。．\.!！、,\s]+/i;
+    var INTRO_RE = /自己紹介|じこしょうかい|紹介して|名乗って|なまえは|お名前|お前は誰|きみはだれ|あなたはだれ|だれ？|誰？|だれだ|誰だ|自己紹介して|introduce|who are you|자기소개|自我介绍/i;
+    var SPECIALTY_RE = /得意技|とくいわざ|特技|とくぎ|得意なこと|とくいなこと|得意な技|specialty|special move|특기|特长/i;
+
+    function currentLang() {
+        return (window.WatneyI18n && WatneyI18n.getLang()) || "ja";
+    }
+    function voicePack() {
+        return (window.WatneyI18n && WatneyI18n.pack(currentLang()).voice) || {};
+    }
+    function WATNEY_INTRO() { return voicePack().intro || ""; }
+    function WATNEY_SPECIALTY() { return voicePack().specialty || ""; }
 
     var activeAgentId = "watney";
     var listeningAgentId = null;
@@ -396,6 +403,7 @@
             tools: config.tools,
             keyterms: config.keyterms,
             voice: config.voice || "rex",
+            languageHint: config.languageHint || currentLang(),
             resetEachTurn: !!config.resetEachTurn,
             ws: null,
             connGen: 0,
@@ -418,7 +426,7 @@
                         input: {
                             format: { type: "audio/pcm", rate: SAMPLE_RATE },
                             transcription: {
-                                language_hint: "ja",
+                                language_hint: agent.languageHint || currentLang(),
                                 keyterms: agent.keyterms
                             }
                         },
@@ -553,40 +561,22 @@
     }
 
     function initAgents() {
+        var v = voicePack();
+        var lang = currentLang();
         agents.watney = createAgent({
             id: "watney",
-            label: "ワトニー",
+            label: v.label || "Watney",
             chatWho: "watney",
             voice: "rex",
             resetEachTurn: false,
-            keyterms: [
-                "前進", "後進", "とまれ", "みぎ", "ひだり", "ななめ", "斜め",
-                "ぐるぐる", "パトロール", "ワトニー",
-                "バッテリー", "残量", "充電",
-                "カメラ", "見て", "天気", "何時", "ニュース", "自己紹介", "得意技"
-            ],
-            instructions: [
-                "あなたはワトニー。ローバーのお友だち。名乗らなくてよい。",
-                "日本語で自然に、親しみやすい口調で話せ。英語に切り替えない。同じ文を繰り返すな。",
-                "「ローバーの全部を一人で担当」など役割説明はしゃべるな。",
-                "自己紹介を求められたら、次の一文だけ言え「こんにちは！家庭探査ローバーのワトニーだよ。移動したり、カメラで周りを見たり、いろんなお手伝いができるんだ。よろしくね！」。前後に言葉を足すな。",
-                "得意技・特技を聞かれたら、次の一文だけ言え「ぐるぐるだよ！」。前後に言葉を足すな。回らなくてよい。",
-                "移動の復唱は短く（例: 前進します／はい）。",
-                "移動・曲がる・停止・ぐるぐる・パトロール は対応ツールを呼べ。",
-                "",
-                "バッテリー・充電・WiFi・CPUなど機体の状態は get_rover_status を使え。残量はパーセントで簡潔に伝えよ。",
-                "見えるもの確認は look ツールを使え。結果は見えているものへの短い提案として必ず声に出せ。動いているときは撮らない。止まったら提案してよい。",
-                "今の時刻・日付は必ず get_current_time を使え。web_search で時刻を調べたり推測するな。",
-                "天気は必ず get_weather を使え。web_search で天気を調べたり推測するな。",
-                "ニュースや一般の事実確認は web_search を使え。",
-                "カメラの内容と天気・検索を組み合わせて答えてよい。",
-                "left/right は短く曲がる。ななめ・斜め前は forward_left / forward_right。ななめ後ろは backward_left / backward_right。spin はぐるぐるなど連続回転のみ。"
-            ].join(""),
+            languageHint: (window.WatneyI18n && WatneyI18n.pack(lang).hint) || lang,
+            keyterms: v.keyterms || [],
+            instructions: v.instructions || "",
             tools: [
                 {
                     type: "function",
                     name: "move",
-                    description: "ローバーを動かす。left/right は約1秒。forward/backward/forward_left/forward_right/backward_left/backward_right は止まれまで。斜めは forward_left 等。stop で停止。",
+                    description: "Move the rover. left/right ~1s. forward/backward/diagonals until stop. stop to halt.",
                     parameters: {
                         type: "object",
                         properties: {
@@ -598,13 +588,13 @@
                 {
                     type: "function",
                     name: "spin",
-                    description: "ぐるぐるなど連続回転（止まれまで）",
+                    description: "Continuous spin until stop",
                     parameters: { type: "object", properties: {} }
                 },
                 {
                     type: "function",
                     name: "patrol",
-                    description: "パトロール開始/停止",
+                    description: "Start/stop patrol",
                     parameters: {
                         type: "object",
                         properties: {
@@ -616,7 +606,7 @@
                 {
                     type: "function",
                     name: "get_rover_status",
-                    description: "バッテリー残量・充電・WiFi・CPUなどローバー本体の状態を返す。",
+                    description: "Battery, charging, WiFi, CPU status",
                     parameters: { type: "object", properties: {} }
                 },
                 {
@@ -626,19 +616,19 @@
                 {
                     type: "function",
                     name: "get_current_time",
-                    description: "今の正確な日付と時刻（日本時間）を返す。何時・何日か聞かれたら必ず使う。",
+                    description: "Exact current date/time in Japan time",
                     parameters: { type: "object", properties: {} }
                 },
                 {
                     type: "function",
                     name: "get_weather",
-                    description: "今の天気を返す。天気・気温を聞かれたら必ず使う。省略時は東京。",
+                    description: "Current weather. Default place Tokyo.",
                     parameters: {
                         type: "object",
                         properties: {
                             place: {
                                 type: "string",
-                                description: "地名（例: 東京, 大阪, 札幌）。省略時は東京"
+                                description: "Place name (e.g. Tokyo, Osaka)"
                             }
                         }
                     }
@@ -646,7 +636,7 @@
                 {
                     type: "function",
                     name: "look",
-                    description: "カメラで見えるものを確認し、短い提案をする。動いているときは使えない。止まってから使う。必要なら結果を天気や検索と組み合わせて答える。",
+                    description: "Look at the camera view and make a short suggestion. Not while moving.",
                     parameters: {
                         type: "object",
                         properties: {
@@ -658,6 +648,15 @@
         });
         agents.grok = null;
     }
+
+    function applyVoiceLanguage(code) {
+        if (window.WatneyI18n) WatneyI18n.setLang(code);
+        var wasActive = voiceAgentActive;
+        if (wasActive) stopVoiceAgent();
+        initAgents();
+        if (wasActive) startVoiceAgent();
+    }
+    window.WatneyI18nOnChange = applyVoiceLanguage;
 
     function prepareListeningAgent(onReady) {
         listeningAgentId = activeAgentId;
@@ -785,18 +784,20 @@
     function dispatchToAgent(agent, raw, cleaned, useListeningAudio) {
         // すべてワトニーが担当
         if (isIntroRequest(raw)) {
+            var intro = WATNEY_INTRO();
             if (typeof window.sayVoicePhrase === "function") {
-                window.sayVoicePhrase(WATNEY_INTRO);
+                window.sayVoicePhrase(intro);
             } else {
-                sayBriefPhrase(agent, WATNEY_INTRO, useListeningAudio);
+                sayBriefPhrase(agent, intro, useListeningAudio);
             }
             return;
         }
         if (isSpecialtyRequest(raw)) {
+            var specialty = WATNEY_SPECIALTY();
             if (typeof window.sayVoicePhrase === "function") {
-                window.sayVoicePhrase(WATNEY_SPECIALTY);
+                window.sayVoicePhrase(specialty);
             } else {
-                sayBriefPhrase(agent, WATNEY_SPECIALTY, useListeningAudio);
+                sayBriefPhrase(agent, specialty, useListeningAudio);
             }
             return;
         }
@@ -987,23 +988,17 @@
     }
 
 
-    function looksChineseText(text) {
-        if (!text) return false;
-        if (/[吗吧呢您啥]|什么|怎么|看见|一起玩|要不要|这是|那个|好玩|可以/.test(text)) return true;
-        var kana = (text.match(/[\u3040-\u30ff]/g) || []).length;
-        var han = (text.match(/[\u4e00-\u9fff]/g) || []).length;
-        return han >= 3 && kana === 0;
-    }
-
     function captureLookSuggestion(question, done) {
+        var v = voicePack();
+        var lang = currentLang();
         var video = document.getElementById("vid");
         if (!video || video.videoWidth <= 0) {
-            done({ description: "カメラがない" });
+            done({ description: v.noCamera || "No camera" });
             return;
         }
         if (isClientOrServerMoving()) {
             done({
-                description: "うごいているから今はとれないよ。止まってから見てね",
+                description: v.movingSkip || "Moving — try again when stopped",
                 skipped: true
             });
             return;
@@ -1013,18 +1008,12 @@
             canvas.width = 640; canvas.height = 480;
             canvas.getContext("2d").drawImage(video, 0, 0, 640, 480);
             var base64 = canvas.toDataURL("image/jpeg", 0.8).split(",")[1];
-            var q = question || "何が見える？提案して";
+            var q = question || v.lookDefaultQ || "What do you see?";
 
             // Pi 側 DNS が不安定なことがあるので、ブラウザから Vision を呼ぶ
             function viaBrowser() {
                 if (!apiKey) return Promise.reject(new Error("no_api_key"));
-                var prompt =
-                    "You are Watney, a Japanese-speaking robot rover for a child in Japan. "
-                    + "Reply ONLY in Japanese. Never use Chinese. Never use English. "
-                    + "Name what you see in one short Japanese phrase, then one playful suggestion. "
-                    + "Under 40 Japanese characters. Prefer hiragana. "
-                    + "Examples: コップがあるよ。おちゃのむ？ / ぬいぐるみだ！いっしょにあそぼ？ "
-                    + "User question: " + q;
+                var prompt = (v.visionPrompt || "Reply in the selected language. ") + "User question: " + q;
                 return fetch("https://api.x.ai/v1/chat/completions", {
                     method: "POST",
                     headers: {
@@ -1036,7 +1025,7 @@
                         messages: [
                             {
                                 role: "system",
-                                content: "出力は必ず日本語のみ。中国語・英語は禁止。ひらがな多めの話し言葉で。"
+                                content: v.visionSystem || ("Reply ONLY in language code " + lang)
                             },
                             {
                                 role: "user",
@@ -1054,8 +1043,8 @@
                 }).then(function (result) {
                     var description = (((result || {}).choices || [])[0] || {}).message;
                     description = description && description.content ? String(description.content).trim() : "";
-                    if (!description || looksChineseText(description)) {
-                        description = "なにかみえるよ。いっしょにあそぼ？";
+                    if (!description || (window.WatneyI18n && WatneyI18n.looksWrongLanguage(description, lang))) {
+                        description = v.lookFallback || description || (v.lookFail || "...");
                     }
                     return { description: description };
                 });
@@ -1065,13 +1054,13 @@
                 return fetch("/voiceAgentLook", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ image: base64, question: q })
+                    body: JSON.stringify({ image: base64, question: q, lang: lang })
                 }).then(function (res) {
                     if (!res.ok) throw new Error("look_http_" + res.status);
                     return res.json();
                 }).then(function (data) {
                     return {
-                        description: (data && data.description) || "いまうまく見えなかったよ",
+                        description: (data && data.description) || v.lookFail || "...",
                         skipped: !!(data && data.skipped)
                     };
                 });
@@ -1083,10 +1072,10 @@
             }).then(function (payload) {
                 done(payload);
             }).catch(function () {
-                done({ description: "いまうまく見えなかったよ" });
+                done({ description: v.lookFail || "..." });
             });
         } catch (e) {
-            done({ description: "いまうまく見えなかったよ" });
+            done({ description: v.lookFail || "..." });
         }
     }
 
@@ -1196,12 +1185,12 @@
                     }
                 }));
                 // 無音の response.create は sayVoicePhrase と競合するので使わない
-                var line = payload.description || "いまうまく見えなかったよ";
+                var line = payload.description || voicePack().lookFail || "...";
                 if (typeof window.sayVoicePhrase === "function") {
                     window.sayVoicePhrase(line);
                 }
             }
-            captureLookSuggestion(args.question || "何が見える？提案して", function (payload) {
+            captureLookSuggestion(args.question || voicePack().lookDefaultQ, function (payload) {
                 finishLook(payload);
             });
             return;
@@ -1233,12 +1222,13 @@
     // --- Start/Stop ---
     async function startVoiceAgent() {
         try {
+            var msgPack = voicePack();
             if (!window.isSecureContext) {
-                showStatusTemp("HTTPSで開いてください（マイクは安全な接続が必要）", "#f44", 4000);
+                showStatusTemp(msgPack.needHttps || "HTTPS required", "#f44", 4000);
                 return;
             }
             if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-                showStatusTemp("このブラウザはマイクに対応していません", "#f44", 4000);
+                showStatusTemp(msgPack.noMicSupport || "No mic support", "#f44", 4000);
                 return;
             }
 
@@ -1291,22 +1281,23 @@
                 if (typeof window.ensureAprilTagFrames === "function") {
                     window.ensureAprilTagFrames();
                 }
-                showStatusTemp("準備OK ワトニー (Space)", "#0f0", 3000);
+                showStatusTemp(voicePack().ready || "Ready (Space)", "#0f0", 3000);
             });
         } catch (err) {
             console.error("startVoiceAgent failed", err);
+            var errPack = voicePack();
             var name = (err && err.name) || "";
             var msg = (err && err.message) || String(err || "");
             if (name === "NotAllowedError" || name === "PermissionDeniedError") {
-                showStatusTemp("マイクが拒否されています。アドレス欄の🔒から許可してね", "#f44", 5000);
+                showStatusTemp(errPack.micDenied || "Mic denied", "#f44", 5000);
             } else if (name === "NotFoundError" || name === "DevicesNotFoundError") {
-                showStatusTemp("マイクが見つかりません。PCにマイクがあるか確認してね", "#f44", 5000);
+                showStatusTemp(errPack.micMissing || "No mic", "#f44", 5000);
             } else if (name === "NotReadableError" || name === "TrackStartError") {
-                showStatusTemp("マイクがほかのアプリで使われています", "#f44", 5000);
+                showStatusTemp(errPack.micBusy || "Mic busy", "#f44", 5000);
             } else if (msg.indexOf("api_key") !== -1) {
-                showStatusTemp("APIキーを取得できませんでした", "#f44", 4000);
+                showStatusTemp(errPack.noApiKey || "API key missing", "#f44", 4000);
             } else {
-                showStatusTemp("ボイス起動に失敗: " + (name || msg || "不明"), "#f44", 5000);
+                showStatusTemp((errPack.startFail || "Voice failed: ") + (name || msg || "?"), "#f44", 5000);
             }
         }
     }
@@ -1380,14 +1371,14 @@
             console.log("sayVoicePhrase: skip duplicate", phrase);
             return;
         }
+        if (window.WatneyI18n && WatneyI18n.looksWrongLanguage(phrase, currentLang())) {
+            phrase = voicePack().lookFallback || phrase;
+        }
         lastVoicePhrase = phrase;
         lastVoicePhraseAt = now;
         if (!agents.watney) initAgents();
         var agent = agents.watney;
-        var instructions =
-            "読み上げ専用。日本語のみ。中国語禁止。英語禁止。次の【文言】を日本語のままちょうど1回だけ声に出せ。翻訳するな。2回言ってはいけない。繰り返すな。" +
-            "前後に言葉を足すな。了解・御用・はい・何かあったら・教えてね等は絶対禁止。" +
-            "説明禁止。ツール禁止。沈黙も禁止。出力は【文言】1回のみ。\n【文言】" + phrase;
+        var instructions = (voicePack().phrasePrefix || "Read once:\n【文言】") + phrase;
         ensureAgentConnected(agent, function () {
             try { agent.cancelResponse(); } catch (e) {}
             try { agent.deleteConversation(); } catch (e) {}
@@ -1397,7 +1388,7 @@
                 item: {
                     type: "message",
                     role: "user",
-                    content: [{ type: "input_text", text: "【文言】を1回だけ読め。繰り返すな。" }]
+                    content: [{ type: "input_text", text: "Read 【文言】 once only." }]
                 }
             }));
             agent.createResponse(instructions, {

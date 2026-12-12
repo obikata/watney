@@ -149,12 +149,14 @@ div#volumeSlider input[type="range"]::-webkit-slider-thumb {
 
 /* --- Device Selector --- */
 
-#deviceSelectSection {
+#deviceSelectSection,
+#languageSelectSection {
     width: auto;
     padding: 0 8px;
 }
 
-#deviceSelector {
+#deviceSelector,
+#languageSelector {
     max-width: 120px;
     background: rgba(255, 255, 255, 0.1);
     color: white;
@@ -165,7 +167,12 @@ div#volumeSlider input[type="range"]::-webkit-slider-thumb {
     outline: none;
 }
 
-#deviceSelector option {
+#languageSelector {
+    max-width: 96px;
+}
+
+#deviceSelector option,
+#languageSelector option {
     background: #1a1a1a;
     color: white;
 }
