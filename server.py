@@ -206,11 +206,45 @@ async def getApiKey(request):
     return web.json_response({"key": ""}, status=503)
 
 
+_motorMoveGeneration = 0
+
+
+def runTimedMotorDC(leftDC, rightDC, duration=3.0):
+    """ぐるぐると同じ対向/同向駆動で一定時間動かして停止する。"""
+    global _motorMoveGeneration, motorController
+    import threading
+    import time
+
+    _motorMoveGeneration += 1
+    gen = _motorMoveGeneration
+    motorController.setMotorDC(leftDC, rightDC)
+
+    def _stop():
+        time.sleep(duration)
+        if gen == _motorMoveGeneration:
+            motorController.setMotorDC(0, 0)
+
+    threading.Thread(target=_stop, daemon=True).start()
+
+
+def beginUntimedMotorDC(leftDC, rightDC):
+    """時間制限なしで駆動（とまれまで継続）。進行中の timed stop は無効化。"""
+    global _motorMoveGeneration, motorController
+    _motorMoveGeneration += 1
+    motorController.setMotorDC(leftDC, rightDC)
+
+
+def stopTimedMotor():
+    """進行中の timed move を無効化して即停止。"""
+    global _motorMoveGeneration, motorController
+    _motorMoveGeneration += 1
+    motorController.setMotorDC(0, 0)
+    motorController.setBearing("0", False)
+
+
 @routes.post("/voiceAgentAction")
 async def voiceAgentAction(request):
     """Voice Agentのfunction callを実行"""
-    import threading, time as _time
-
     obj = await request.json()
     action = obj.get("action")
     args = obj.get("args", {})
@@ -218,17 +252,30 @@ async def voiceAgentAction(request):
     print(f"Voice Agent action: {action} {args}", flush=True)
 
     if action == "move":
-        direction_map = {"forward": "n", "backward": "s", "left": "w", "right": "e", "stop": "0"}
-        bearing = direction_map.get(args.get("direction"), "0")
-        motorController.setBearing(bearing, True)
+        # 左右は短時間。前進・後退は「とまれ」まで継続。
+        direction = str(args.get("direction") or "").strip().lower()
+        speed = 60
+        if direction == "forward":
+            beginUntimedMotorDC(speed, speed)
+        elif direction == "backward":
+            beginUntimedMotorDC(-speed, -speed)
+        elif direction == "right":
+            runTimedMotorDC(speed, -speed, 1.0)
+        elif direction == "left":
+            runTimedMotorDC(-speed, speed, 1.0)
+        elif direction == "stop":
+            stopTimedMotor()
+        else:
+            print(f"Voice Agent move: unknown direction {args.get('direction')!r}, ignored", flush=True)
 
     elif action == "spin":
         import random
         speed = 60
+        # ぐるぐるは時間制限なし（とまれまで継続）
         if random.choice([True, False]):
-            motorController.setMotorDC(speed, -speed)
+            beginUntimedMotorDC(speed, -speed)
         else:
-            motorController.setMotorDC(-speed, speed)
+            beginUntimedMotorDC(-speed, speed)
 
     elif action == "patrol":
         if aprilTagTracker:
@@ -359,11 +406,11 @@ async def interpretCommand(text, apiKey):
 音が似ている言葉は元の意図を推測してください。
 
 コマンドリスト:
-- "n" : 前に進む（前、進め、前進、全身、行け、ゴー、go）
-- "s" : 後ろに下がる（後ろ、バック、下がれ、後退）
-- "e" : 右に曲がる（右、右折、ライト方向ではない）
-- "w" : 左に曲がる（左、左折）
-- "0" : 停止する（止まれ、ストップ、止まって、止めて）
+- "n" : 前に進む（前、まえ、進め、すすめ、前進、ぜんしん、全身、Change、Since、行け、ゴー、go）
+- "s" : 後ろに下がる（後ろ、うしろ、後進、こうしん、後退、こうたい、バック、下がれ、下がって）
+- "e" : 右に曲がる（右、みぎ、右折。ライト＝照明は右ではない）
+- "w" : 左に曲がる（左、ひだり、左折）
+- "0" : 停止する（止まれ、ストップ、止まって、止めて、停止、投資）
 - "patrol_start" : パトロールを開始する（パトロール、巡回開始、見回り、見回って）
 - "patrol_stop" : パトロールを停止する（パトロール停止、巡回やめて、巡回止めて、もういい）
 - "lights" : ライトのON/OFF（ライト、電気、明かり、照明）
@@ -414,37 +461,15 @@ def matchVoiceCommand(text):
         ("ぱとろーる停止", "patrol_stop"),
         ("パトロール止めて", "patrol_stop"),
         ("パトロールやめて", "patrol_stop"),
+        ("巡回やめて", "patrol_stop"),
+        ("巡回止めて", "patrol_stop"),
         ("パトロール開始", "patrol_start"),
         ("パトロールスタート", "patrol_start"),
         ("ぱとろーる開始", "patrol_start"),
         ("パトロール", "patrol_start"),
-        # 移動
-        ("前に進め", "n"),
-        ("前進", "n"),
-        ("ぜんしん", "n"),
-        ("進め", "n"),
-        ("すすめ", "n"),
-        ("前", "n"),
-        ("まえ", "n"),
-        ("後ろ", "s"),
-        ("うしろ", "s"),
-        ("バック", "s"),
-        ("ばっく", "s"),
-        ("後退", "s"),
-        ("右", "e"),
-        ("みぎ", "e"),
-        ("左", "w"),
-        ("ひだり", "w"),
-        # 停止
-        ("止まれ", "0"),
-        ("とまれ", "0"),
-        ("ストップ", "0"),
-        ("すとっぷ", "0"),
-        ("止まって", "0"),
-        ("停止", "0"),
-        ("ていし", "0"),
-        ("止まる", "0"),
-        # ライト
+        ("見回り", "patrol_start"),
+        ("巡回", "patrol_start"),
+        # ライト（「右」より先に判定。ライトに右が含まれるため）
         ("ライトつけて", "lights"),
         ("電気つけて", "lights"),
         ("電気消して", "lights"),
@@ -452,6 +477,56 @@ def matchVoiceCommand(text):
         ("らいと", "lights"),
         ("電気", "lights"),
         ("でんき", "lights"),
+        ("照明", "lights"),
+        # スピン
+        ("ぐるぐる", "spin"),
+        ("回って", "spin"),
+        ("回れ", "spin"),
+        ("スピン", "spin"),
+        # 停止
+        ("止まれ", "0"),
+        ("とまれ", "0"),
+        ("ストップ", "0"),
+        ("すとっぷ", "0"),
+        ("止まって", "0"),
+        ("止めて", "0"),
+        ("停止", "0"),
+        ("ていし", "0"),
+        ("止まる", "0"),
+        ("投資", "0"),  # STT誤認識: 停止→投資
+        # 移動（長い語を先に）
+        ("前に進め", "n"),
+        ("前に進んで", "n"),
+        ("前へ", "n"),
+        ("前進", "n"),
+        ("ぜんしん", "n"),
+        ("全身", "n"),  # STT誤認識: 前進→全身
+        ("change", "n"),  # STT誤認識: 前進→Change
+        ("since", "n"),  # STT誤認識: ぜんしん→Since
+        ("進め", "n"),
+        ("すすめ", "n"),
+        ("行け", "n"),
+        ("いけ", "n"),
+        ("まえ", "n"),
+        ("前", "n"),
+        ("後進", "s"),
+        ("こうしん", "s"),
+        ("後退", "s"),
+        ("こうたい", "s"),
+        ("下がって", "s"),
+        ("さがって", "s"),
+        ("下がれ", "s"),
+        ("さがれ", "s"),
+        ("後ろ", "s"),
+        ("うしろ", "s"),
+        ("バック", "s"),
+        ("ばっく", "s"),
+        ("右折", "e"),
+        ("みぎ", "e"),
+        ("右", "e"),
+        ("左折", "w"),
+        ("ひだり", "w"),
+        ("左", "w"),
     ]
     for kw, action in keywords:
         if kw in text:
@@ -462,17 +537,25 @@ def matchVoiceCommand(text):
 def executeVoiceAction(action):
     """コマンドを実行"""
     global motorController, aprilTagTracker
-    if action in ("n", "s", "e", "w", "ne", "nw", "se", "sw"):
+    import threading
+
+    if action == "e":
+        runTimedMotorDC(60, -60, 3.0)
+    elif action == "w":
+        runTimedMotorDC(-60, 60, 3.0)
+    elif action == "n":
+        runTimedMotorDC(60, 60, 1.0)
+    elif action == "s":
+        runTimedMotorDC(-60, -60, 1.0)
+    elif action in ("ne", "nw", "se", "sw"):
         motorController.setBearing(action, True)
-        # 1秒後に停止
-        import threading
         def stopAfter():
             import time
             time.sleep(1.0)
-            motorController.setBearing("0", False)
+            stopTimedMotor()
         threading.Thread(target=stopAfter, daemon=True).start()
     elif action == "0":
-        motorController.setBearing("0", False)
+        stopTimedMotor()
     elif action == "patrol_start":
         if aprilTagTracker:
             aprilTagTracker.startPatrol([3, 8, 11, 13])
@@ -487,14 +570,13 @@ def executeVoiceAction(action):
         greetings = ["はーい", "なあに？", "ここだよ！", "ワトニーだよ！", "よんだ？"]
         sayJapanese(random.choice(greetings))
     elif action == "spin":
-        import threading
+        import random
         sayJapanese("ぐるぐるー！")
-        def doSpin():
-            import time
-            motorController.setMotorDC(60, -60)
-            time.sleep(3.0)
-            motorController.setMotorDC(0, 0)
-        threading.Thread(target=doSpin, daemon=True).start()
+        # ぐるぐるは時間制限なし（とまれまで継続）
+        if random.choice([True, False]):
+            beginUntimedMotorDC(60, -60)
+        else:
+            beginUntimedMotorDC(-60, 60)
 
 
 @routes.get("/voiceChat")

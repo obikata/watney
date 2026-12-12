@@ -371,6 +371,7 @@ function doHeartbeat() {
         } else {
             $("#batteryCharging").hide();
         }
+        window.lastWatneyHeartbeat = data;
 
         if (doInitialSet) {
             $("div#volumeSlider input").val(data.Volume);
