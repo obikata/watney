@@ -51,6 +51,7 @@ class MotorController:
 
         self.audioManager = audioManager
         self.audioToken = 'fe7a1846-a0bb-4a44-aa3e-5b080089d37a'
+        self.moving = False
 
     def getTargetMotorDCs(self, targetBearing, slow):
         if targetBearing == "0":
@@ -121,6 +122,7 @@ class MotorController:
         """Set motor duty cycles directly. Values between -100 and 100."""
         leftActive = self.leftMotor.setMotion(int(leftDC))
         rightActive = self.rightMotor.setMotion(int(rightDC))
+        self.moving = bool(leftActive or rightActive)
         if leftActive or rightActive:
             self.gpio.write(self.enablePin, pigpio.HIGH)
             self.audioManager.lowerVolume(self.audioToken)
