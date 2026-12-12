@@ -567,7 +567,7 @@
             ],
             instructions: [
                 "あなたはワトニー。ローバーのお友だち。名乗らなくてよい。",
-                "日本語で自然に、親しみやすい口調で話せ。英語に切り替えない。同じ文を繰り返すな。",
+                "日本語で自然に、親しみやすい口調で話せ。中国語・英語に切り替えない。同じ文を繰り返すな。",
                 "「ローバーの全部を一人で担当」など役割説明はしゃべるな。",
                 "自己紹介を求められたら、次の一文だけ言え「こんにちは！家庭探査ローバーのワトニーだよ。移動したり、カメラで周りを見たり、いろんなお手伝いができるんだ。よろしくね！」。前後に言葉を足すな。",
                 "得意技・特技を聞かれたら、次の一文だけ言え「ぐるぐるだよ！」。前後に言葉を足すな。回らなくてよい。",
@@ -575,7 +575,7 @@
                 "移動・曲がる・停止・ぐるぐる・パトロール・おにごっこ／遊ぶ は対応ツールを呼べ。",
                 "あそぼう・おにごっこ・追いかけ は play(start)。逃げる／しゅんちゃんが鬼 は play(start, role=flee)。やめては play(stop)。",
                 "バッテリー・充電・WiFi・CPUなど機体の状態は get_rover_status を使え。残量はパーセントで簡潔に伝えよ。",
-                "見えるもの確認は look ツールを使え。",
+                "見えるもの確認は look ツールを使え。結果は見えているものへの短い提案として必ず声に出せ。動いているときは撮らない。止まったら提案してよい。",
                 "今の時刻・日付は必ず get_current_time を使え。web_search で時刻を調べたり推測するな。",
                 "天気は必ず get_weather を使え。web_search で天気を調べたり推測するな。",
                 "ニュースや一般の事実確認は web_search を使え。",
@@ -659,7 +659,7 @@
                 {
                     type: "function",
                     name: "look",
-                    description: "カメラで見えるものを確認。必要なら結果を天気や検索と組み合わせて答える。",
+                    description: "カメラで見えるものを確認し、短い提案をする。動いているときは使えない。止まってから使う。必要なら結果を天気や検索と組み合わせて答える。",
                     parameters: {
                         type: "object",
                         properties: {
@@ -999,6 +999,82 @@
         });
     }
 
+
+    function captureLookSuggestion(question, done) {
+        var video = document.getElementById("vid");
+        if (!video || video.videoWidth <= 0) {
+            done({ description: "カメラがない" });
+            return;
+        }
+        try {
+            var canvas = document.createElement("canvas");
+            canvas.width = 640; canvas.height = 480;
+            canvas.getContext("2d").drawImage(video, 0, 0, 640, 480);
+            var base64 = canvas.toDataURL("image/jpeg", 0.8).split(",")[1];
+            $.ajax({
+                url: "/voiceAgentLook",
+                type: "POST",
+                data: JSON.stringify({ image: base64, question: question || "何が見える？提案して" }),
+                contentType: "application/json",
+                dataType: "json"
+            }).done(function (data) {
+                done({ description: (data && data.description) || "よく見えない", skipped: !!(data && data.skipped) });
+            }).fail(function () {
+                done({ description: "よく見えなかった" });
+            });
+        } catch (e) {
+            done({ description: "よく見えなかった" });
+        }
+    }
+
+    var autoLookTimer = null;
+    var lastAutoLookAt = 0;
+    var wasMotorsMoving = false;
+    var autoLookInFlight = false;
+
+    function isClientOrServerMoving() {
+        if (up || down || left || right) return true;
+        if (typeof lastBearing !== "undefined" && lastBearing && lastBearing !== "0" && lastBearing !== -1) return true;
+        if (window.lastWatneyHeartbeat && window.lastWatneyHeartbeat.MotorsMoving) return true;
+        return false;
+    }
+
+    function scheduleAutoLookSuggest() {
+        if (!voiceAgentActive) return;
+        if (autoLookTimer) clearTimeout(autoLookTimer);
+        autoLookTimer = setTimeout(function () {
+            autoLookTimer = null;
+            if (!voiceAgentActive || autoLookInFlight) return;
+            if (isClientOrServerMoving()) return;
+            if (Date.now() - lastAutoLookAt < 12000) return;
+            autoLookInFlight = true;
+            captureLookSuggestion("何が見える？短い提案をして", function (payload) {
+                autoLookInFlight = false;
+                if (!voiceAgentActive || isClientOrServerMoving()) return;
+                if (payload.skipped) return;
+                lastAutoLookAt = Date.now();
+                if (payload.description && typeof window.sayVoicePhrase === "function") {
+                    window.sayVoicePhrase(payload.description);
+                }
+            });
+        }, 1600);
+    }
+
+    function noteMotionForAutoLook(moving) {
+        if (moving) {
+            wasMotorsMoving = true;
+            if (autoLookTimer) {
+                clearTimeout(autoLookTimer);
+                autoLookTimer = null;
+            }
+            return;
+        }
+        if (wasMotorsMoving) {
+            wasMotorsMoving = false;
+            scheduleAutoLookSuggest();
+        }
+    }
+
     function handleFunctionCall(agent, event) {
         var name = event.name;
         var args = {};
@@ -1046,42 +1122,37 @@
 
         if (name === "look") {
             var lookGen = agent.connGen;
-            var video = document.getElementById("vid");
-            if (video && video.videoWidth > 0) {
-                var canvas = document.createElement("canvas");
-                canvas.width = 640; canvas.height = 480;
-                canvas.getContext("2d").drawImage(video, 0, 0, 640, 480);
-                var base64 = canvas.toDataURL("image/jpeg", 0.8).split(",")[1];
-                $.ajax({
-                    url: "/voiceAgentLook",
-                    type: "POST",
-                    data: JSON.stringify({ image: base64, question: args.question || "何が見える？" }),
-                    contentType: "application/json",
-                    dataType: "json"
-                }).done(function (data) {
-                    if (!agent.ws || agent.connGen !== lookGen) return;
-                    var desc = data.description || "よく見えない";
-                    agent.ws.send(JSON.stringify({
-                        type: "conversation.item.create",
-                        item: {
-                            type: "function_call_output",
-                            call_id: event.call_id,
-                            output: JSON.stringify({ description: desc })
-                        }
-                    }));
-                    agent.ws.send(JSON.stringify({ type: "response.create" }));
-                });
-            } else {
+            function finishLook(payload) {
+                if (!agent.ws || agent.connGen !== lookGen) return;
                 agent.ws.send(JSON.stringify({
                     type: "conversation.item.create",
                     item: {
                         type: "function_call_output",
                         call_id: event.call_id,
-                        output: JSON.stringify({ description: "カメラがない" })
+                        output: JSON.stringify(payload)
                     }
                 }));
-                agent.ws.send(JSON.stringify({ type: "response.create" }));
+                // LLMの無言フォローを避け、提案文を直接読み上げる
+                agent.pendingMute = true;
+                agent.ws.send(JSON.stringify({
+                    type: "response.create",
+                    response: { tools: [] }
+                }));
+                var line = payload.description || "よく見えない";
+                if (typeof window.sayVoicePhrase === "function") {
+                    window.sayVoicePhrase(line);
+                }
             }
+            if (isClientOrServerMoving()) {
+                finishLook({
+                    description: "うごいているから今はとれないよ。止まってから見てね",
+                    skipped: true
+                });
+                return;
+            }
+            captureLookSuggestion(args.question || "何が見える？提案して", function (payload) {
+                finishLook(payload);
+            });
             return;
         }
 
@@ -1163,6 +1234,12 @@
             initAgents();
             activeAgentId = "watney";
             voiceAgentActive = true;
+            if (!window._watneyAutoLookPoll) {
+                window._watneyAutoLookPoll = setInterval(function () {
+                    if (!voiceAgentActive) return;
+                    noteMotionForAutoLook(isClientOrServerMoving());
+                }, 400);
+            }
             updateButton();
 
             agents.watney.connect(function () {
@@ -1192,6 +1269,13 @@
 
     function stopVoiceAgent() {
         voiceAgentActive = false;
+        if (window._watneyAutoLookPoll) {
+            clearInterval(window._watneyAutoLookPoll);
+            window._watneyAutoLookPoll = null;
+        }
+        if (autoLookTimer) { clearTimeout(autoLookTimer); autoLookTimer = null; }
+        wasMotorsMoving = false;
+
         talkArmed = false;
         micSending = false;
         clearTranscriptWait();
@@ -1258,7 +1342,7 @@
         if (!agents.watney) initAgents();
         var agent = agents.watney;
         var instructions =
-            "読み上げ専用。次の【文言】をちょうど1回だけ声に出せ。2回言ってはいけない。繰り返すな。" +
+            "読み上げ専用。日本語のみ。中国語禁止。英語禁止。次の【文言】を日本語のままちょうど1回だけ声に出せ。翻訳するな。2回言ってはいけない。繰り返すな。" +
             "前後に言葉を足すな。了解・御用・はい・何かあったら・教えてね等は絶対禁止。" +
             "説明禁止。ツール禁止。沈黙も禁止。出力は【文言】1回のみ。\n【文言】" + phrase;
         ensureAgentConnected(agent, function () {

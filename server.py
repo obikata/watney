@@ -159,15 +159,41 @@ _batteryWarned = False
 
 @routes.post("/voiceAgentLook")
 async def voiceAgentLook(request):
-    """カメラ画像をGrok Visionで分析"""
+    """カメラ画像をGrok Visionで分析し、見えているものへの短い提案を返す"""
     import requests as req
 
     if not xaiConfig or not xaiConfig.get("ApiKey"):
         return web.json_response({"description": "APIキーがない"}, status=503)
 
+    # 動いているときはブレるので撮らない
+    if motorController is not None and getattr(motorController, "moving", False):
+        print("Vision: skipped (moving)", flush=True)
+        return web.json_response({
+            "description": "うごいているから今はとれないよ。止まってから見てね",
+            "skipped": True
+        })
+
     obj = await request.json()
     image_base64 = obj.get("image", "")
     question = obj.get("question", "何が見える？")
+
+    import re as _re
+
+    def looks_chinese(text):
+        if _re.search(r"[吗吧呢您啥]|什么|怎么|看见|一起玩|要不要|这是|那个|好玩|可以", text):
+            return True
+        kana = len(_re.findall(r"[\u3040-\u30ff]", text))
+        han = len(_re.findall(r"[\u4e00-\u9fff]", text))
+        return han >= 3 and kana == 0
+
+    prompt = (
+        "You are Watney, a Japanese-speaking robot rover for a child in Japan. "
+        "Reply ONLY in Japanese. Never use Chinese. Never use English. "
+        "Name what you see in one short Japanese phrase, then one playful suggestion. "
+        "Under 40 Japanese characters. Prefer hiragana. "
+        "Examples: コップがあるよ。おちゃのむ？ / ぬいぐるみだ！いっしょにあそぼ？ "
+        f"User question: {question}"
+    )
 
     try:
         resp = req.post(
@@ -178,25 +204,33 @@ async def voiceAgentLook(request):
             },
             json={
                 "model": "grok-4-fast",
-                "messages": [{
-                    "role": "user",
-                    "content": [
-                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{image_base64}"}},
-                        {"type": "text", "text": f"あなたはワトニーというロボットローバーです。カメラで見えているものを日本語で短く（20文字以内）答えてください。質問：{question}"}
-                    ]
-                }],
-                "temperature": 0.7
+                "messages": [
+                    {
+                        "role": "system",
+                        "content": "出力は必ず日本語のみ。中国語・英語は禁止。ひらがな多めの話し言葉で。"
+                    },
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{image_base64}"}},
+                            {"type": "text", "text": prompt}
+                        ]
+                    }
+                ],
+                "temperature": 0.4
             },
             timeout=15
         )
         result = resp.json()
         description = result["choices"][0]["message"]["content"].strip()
+        if looks_chinese(description):
+            print(f"Vision Chinese blocked: '{description}'", flush=True)
+            description = "なにかみえるよ。いっしょにあそぼ？"
         print(f"Vision: '{description}'", flush=True)
         return web.json_response({"description": description})
     except Exception as e:
         print(f"Vision error: {e}", flush=True)
         return web.json_response({"description": "よく見えなかった"})
-
 
 @routes.get("/getApiKey")
 async def getApiKey(request):
@@ -325,6 +359,8 @@ async def onHeartbeat(request):
         sayJapanese("ワトニーそろそろ疲れてきたよ。充電して！")
     elif batteryPercent > 30:
         _batteryWarned = False
+    if motorController is not None:
+        stats["MotorsMoving"] = bool(getattr(motorController, "moving", False))
     if aprilTagTracker:
         stats["AprilTagTracking"] = aprilTagTracker.isRunning()
         stats["AprilTagDetection"] = aprilTagTracker.getLastDetection()
