@@ -133,6 +133,18 @@ $(document).ready(function () {
                 return;
             }
 
+            if (event.keyCode == 71) {
+                startVoiceChat();
+                event.preventDefault();
+                return;
+            }
+
+            if (event.keyCode == 32 && voiceChatActive) {
+                voiceChatStartRecording();
+                event.preventDefault();
+                return;
+            }
+
             if (event.keyCode == 76) {
                 toggleLights();
             }
@@ -171,6 +183,12 @@ $(document).ready(function () {
 
     $(document).keyup(function (event) {
         if (!$("#ttsSection").is(":visible")) {
+            if (event.keyCode == 32 && voiceChatActive) {
+                voiceChatStopRecording();
+                event.preventDefault();
+                return;
+            }
+
             if (event.keyCode == 86) {
                 mute();
                 event.preventDefault();
@@ -363,6 +381,10 @@ function doHeartbeat() {
 
         if (data.InvalidState) {
             doInitialSet = true;
+        }
+
+        if (typeof updateTrackingUI === "function" && data.AprilTagTracking !== undefined) {
+            updateTrackingUI(data.AprilTagTracking, data.AprilTagDetection, data.AprilTagPatrol);
         }
     }).always(function () {
         setTimeout(doHeartbeat, 1000);
