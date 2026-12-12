@@ -613,9 +613,6 @@
                         required: ["action"]
                     }
                 },
-                        required: ["action"]
-                    }
-                },
                 {
                     type: "function",
                     name: "get_rover_status",
