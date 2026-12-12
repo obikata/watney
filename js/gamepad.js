@@ -7,8 +7,6 @@
 //   L1 (button 4): slow mode (hold)
 //   X button (button 0): toggle headlights
 //   Triangle (button 3): toggle AprilTag tracking
-//   Circle (button 1): toggle AprilTag patrol
-//   Square (button 2): toggle Play mode (follow tag 13)
 
 (function () {
     var gamepadIndex = null;
@@ -16,10 +14,8 @@
     var gamepadLightsPressed = false;
     var gamepadTrackPressed = false;
     var gamepadPatrolPressed = false;
-    var gamepadPlayPressed = false;
     var apriltagTracking = false;
     var apriltagPatrolling = false;
-    var apriltagPlaying = false;
     var frameSendInterval = null;
 
     // Deadzone for analog sticks
@@ -92,44 +88,10 @@
     }
 
     window.updateTrackingUI = updateTrackingUI;
-    function updateTrackingUI(tracking, detection, patrol, play) {
+    function updateTrackingUI(tracking, detection, patrol) {
         ensureTrackingUI();
         var badge = document.getElementById("trackingBadge");
         var info = document.getElementById("trackingInfo");
-
-        if (play && play.playing) {
-            apriltagPlaying = true;
-            apriltagPatrolling = false;
-            badge.style.display = "block";
-            badge.style.backgroundColor = "rgba(220,40,120,0.85)";
-            var oniLabel = (play.oni === "shun") ? "しゅんちゃん" : "ワトニー";
-            var roleLabel = (play.role === "flee") ? "にげる" : "おいかける";
-            if (play.catching) {
-                badge.textContent = "つかまえた！ つぎは鬼:" +
-                    ((play.oni === "shun") ? "しゅんちゃん" : "ワトニー");
-            } else {
-                badge.textContent = "おにごっこ 鬼:" + oniLabel + " (" + roleLabel + ")";
-            }
-            info.style.display = "block";
-            if (play.detection) {
-                info.innerHTML = "ID: " + play.detection.id +
-                    " | Size: " + (play.detection.area_ratio * 100).toFixed(1) + "%";
-            } else {
-                info.innerHTML = "タグ " + (play.targetId || 13) + " をまってるよ…";
-            }
-            if (play.announce && typeof window.sayVoicePhrase === "function") {
-                // heartbeat と API 応答の二重発火をクライアント側でも抑止
-                if (play.announce !== window._lastPlayAnnounce) {
-                    window._lastPlayAnnounce = play.announce;
-                    window.sayVoicePhrase(play.announce);
-                }
-            }
-            syncPlayModeButton();
-            return;
-        }
-
-        apriltagPlaying = false;
-        syncPlayModeButton();
 
         if (patrol && patrol.completed) {
             // Patrol finished - all tags found
@@ -192,67 +154,31 @@
         }
     }
 
-    function syncPlayModeButton() {
-        var btn = document.getElementById("playModeButton");
-        if (!btn) return;
-        if (apriltagPlaying) {
-            btn.classList.add("active");
-            btn.title = "Play mode ON — following tag 13 (P)";
-        } else {
-            btn.classList.remove("active");
-            btn.title = "Play mode — follow tag 13 (P)";
-        }
-    }
-
     // --- Frame capture from video element ---
-    var frameCanvas = null;
-    var frameInFlight = false;
 
     function captureAndSendFrame() {
-        if (frameInFlight) return;
         var video = document.getElementById("vid");
-        // HAVE_CURRENT_DATA=2 — ボイスエージェント起動後も実フレームを待つ
-        if (!video || video.videoWidth === 0 || video.readyState < 2) return;
+        if (!video || video.videoWidth === 0) return;
 
-        if (!frameCanvas) {
-            frameCanvas = document.createElement("canvas");
-            frameCanvas.width = 640;
-            frameCanvas.height = 480;
-        }
-        var ctx = frameCanvas.getContext("2d");
+        var canvas = document.createElement("canvas");
+        canvas.width = 640;
+        canvas.height = 480;
+        var ctx = canvas.getContext("2d");
+        ctx.drawImage(video, 0, 0, 640, 480);
+        var dataUrl = canvas.toDataURL("image/jpeg", 0.7);
+        var base64 = dataUrl.split(",")[1];
 
-        function sendDrawnFrame() {
-            try {
-                ctx.drawImage(video, 0, 0, 640, 480);
-            } catch (e) {
-                return;
-            }
-            var dataUrl = frameCanvas.toDataURL("image/jpeg", 0.85);
-            var base64 = dataUrl.split(",")[1];
-            if (!base64 || base64.length < 2000) return;
-
-            frameInFlight = true;
-            $.ajax({
-                url: '/apriltagFrame',
-                type: "POST",
-                data: JSON.stringify({ image: base64 }),
-                contentType: "application/json; charset=utf-8"
-            }).always(function () {
-                frameInFlight = false;
-            });
-        }
-
-        // 映像の描画と同期してキャプチャ（空フレームを減らしやすい）
-        if (typeof video.requestVideoFrameCallback === "function") {
-            video.requestVideoFrameCallback(function () { sendDrawnFrame(); });
-        } else {
-            requestAnimationFrame(sendDrawnFrame);
-        }
+        $.ajax({
+            url: '/apriltagFrame',
+            type: "POST",
+            data: JSON.stringify({ image: base64 }),
+            contentType: "application/json; charset=utf-8"
+        });
     }
 
     function startFrameSending() {
         if (frameSendInterval) return;
-        frameSendInterval = setInterval(captureAndSendFrame, 400);
+        frameSendInterval = setInterval(captureAndSendFrame, 500);
     }
 
     function stopFrameSending() {
@@ -260,58 +186,7 @@
             clearInterval(frameSendInterval);
             frameSendInterval = null;
         }
-        frameInFlight = false;
     }
-
-    function ensureAprilTagFrames() {
-        if (apriltagPlaying || apriltagPatrolling || apriltagTracking) {
-            stopFrameSending();
-            startFrameSending();
-        }
-    }
-
-    window.startAprilTagFrames = startFrameSending;
-    window.stopAprilTagFrames = stopFrameSending;
-    window.ensureAprilTagFrames = ensureAprilTagFrames;
-
-    // --- Play / おにごっこ (tag 13) ---
-
-    function toggleAprilTagPlay() {
-        apriltagPlaying = !apriltagPlaying;
-        syncPlayModeButton();
-        $.ajax({
-            url: '/apriltagPlay',
-            type: "POST",
-            data: JSON.stringify({ enable: apriltagPlaying, tagId: 13, role: "chase" }),
-            contentType: "application/json; charset=utf-8",
-            dataType: "json"
-        }).done(function (data) {
-            apriltagPlaying = !!data.playing;
-            apriltagTracking = !!data.running;
-            apriltagPatrolling = !!data.patrolling;
-            console.log("AprilTag onigokko: " + (apriltagPlaying ? "ON" : "OFF"), data.role);
-            updateTrackingUI(apriltagTracking, data.detection, null, data);
-            syncPlayModeButton();
-            if (apriltagPlaying) {
-                startFrameSending();
-            } else {
-                stopFrameSending();
-                if (typeof sendTTS === "function") sendTTS("play stop");
-            }
-        }).fail(function (xhr) {
-            apriltagPlaying = false;
-            syncPlayModeButton();
-            console.log("AprilTag play: failed", xhr && xhr.status);
-            updateTrackingUI(false, null);
-            stopFrameSending();
-            var msg = (xhr && xhr.status === 404)
-                ? "遊ぶモードAPIがありません。Watneyサーバーを再起動してください。"
-                : "遊ぶモードを開始できませんでした。";
-            alert(msg);
-        });
-    }
-
-    window.toggleAprilTagPlay = toggleAprilTagPlay;
 
     // --- Patrol toggle ---
 
@@ -387,7 +262,6 @@
         }
         var axInfo = "L(" + (gp.axes[0]||0).toFixed(1) + "," + (gp.axes[1]||0).toFixed(1) + ") R(" + (gp.axes[2]||0).toFixed(1) + "," + (gp.axes[3]||0).toFixed(1) + ")";
         var trackStr = apriltagTracking ? " | Track:ON" : "";
-        if (apriltagPlaying) trackStr = " | Play:ON";
         updateGamepadOverlay("GP: " + (pressed.length ? pressed.join(",") : "---") + " | " + axInfo + trackStr, "#0f0");
 
         // Left stick: axes[0] = X (left/right), axes[1] = Y (up/down)
@@ -440,16 +314,6 @@
             }
         } else {
             gamepadPatrolPressed = false;
-        }
-
-        // Square (button 2): toggle Play mode
-        if (gp.buttons[2] && gp.buttons[2].pressed) {
-            if (!gamepadPlayPressed) {
-                gamepadPlayPressed = true;
-                toggleAprilTagPlay();
-            }
-        } else {
-            gamepadPlayPressed = false;
         }
 
         sendKeys();

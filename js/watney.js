@@ -149,14 +149,6 @@ $(document).ready(function () {
                 toggleLights();
             }
 
-            if (event.keyCode == 80) {
-                if (typeof toggleAprilTagPlay === "function") {
-                    toggleAprilTagPlay();
-                }
-                event.preventDefault();
-                return;
-            }
-
             if (event.keyCode == 38) {
                 up = true;
                 event.preventDefault();
@@ -393,7 +385,7 @@ function doHeartbeat() {
         }
 
         if (typeof updateTrackingUI === "function" && data.AprilTagTracking !== undefined) {
-            updateTrackingUI(data.AprilTagTracking, data.AprilTagDetection, data.AprilTagPatrol, data.AprilTagPlay);
+            updateTrackingUI(data.AprilTagTracking, data.AprilTagDetection, data.AprilTagPatrol);
         }
     }).always(function () {
         setTimeout(doHeartbeat, 1000);
