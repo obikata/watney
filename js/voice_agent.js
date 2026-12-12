@@ -1,11 +1,13 @@
-// Voice Agent - Dual agents (Watney = move, Grok = chat/camera)
+// Voice Agent - Watney only (移動・雑談・カメラ・天気すべて)
 // G: 起動/停止, Space長押し: マイクON
-// 振り分け: 「ワトニー」→移動 / 「グロック」→雑談+カメラ / なし→直前アクティブ（起動時はワトニー）
 (function () {
     var voiceAgentActive = false;
     var audioContext = null;
     var mediaStream = null;
     var audioProcessor = null;
+    var micSourceNode = null;
+    var micSilentGain = null;
+    var micGraphLive = false;
     var audioBuffer = [];
     var micSending = false;
     var micInterval = null;
@@ -27,6 +29,10 @@
     var CAMERA_UTTERANCE_RE = /カメラ|見える|見て|みえる|みて/;
     var ROVER_STATUS_RE = /バッテリー|ばってりー|電池|残量|充電|wifi|ワイファイ|信号|cpu|シーピーユー/i;
     var LEADING_STOP_RE = /^(?:ストップ|すとっぷ|停止する|とまれ|止まって|止めて|stop)[。．\.!！、,\s]+|^停止[。．\.!！、,\s]+/i;
+    var INTRO_RE = /自己紹介|じこしょうかい|紹介して|名乗って|なまえは|お名前|お前は誰|きみはだれ|あなたはだれ|だれ？|誰？|だれだ|誰だ|自己紹介して/i;
+    var WATNEY_INTRO = "こんにちは！家庭探査ローバーのワトニーだよ。移動したり、カメラで周りを見たり、いろんなお手伝いができるんだ。よろしくね！";
+    var SPECIALTY_RE = /得意技|とくいわざ|特技|とくぎ|得意なこと|とくいなこと|得意な技/i;
+    var WATNEY_SPECIALTY = "ぐるぐるだよ！";
 
     var activeAgentId = "watney";
     var listeningAgentId = null;
@@ -62,9 +68,6 @@
         if (who === "user") {
             msg.style.background = "rgba(100,100,255,0.3)";
             msg.innerHTML = "<b style='color:#8af'>しゅんちゃん:</b> " + text;
-        } else if (who === "grok") {
-            msg.style.background = "rgba(180,100,0,0.25)";
-            msg.innerHTML = "<b style='color:#fa0'>グロック:</b> " + text;
         } else {
             msg.style.background = "rgba(0,180,0,0.2)";
             msg.innerHTML = "<b style='color:#0f0'>ワトニー:</b> " + text;
@@ -106,7 +109,7 @@
     }
 
     function activeLabel() {
-        return activeAgentId === "grok" ? "グロック" : "ワトニー";
+        return "ワトニー";
     }
 
     // --- Audio ---
@@ -189,6 +192,14 @@
         return ROVER_STATUS_RE.test(String(t || ""));
     }
 
+    function isIntroRequest(t) {
+        return INTRO_RE.test(String(t || ""));
+    }
+
+    function isSpecialtyRequest(t) {
+        return SPECIALTY_RE.test(String(t || ""));
+    }
+
     function readRoverStatus() {
         var data = window.lastWatneyHeartbeat;
         if (data) {
@@ -246,49 +257,11 @@
     }
 
     function resolveTargetAgent(transcript) {
-        var t = String(transcript || "");
-
-        // 「〜、グロック」「グロック、〜」など呼びかけを優先
-        var endCall = t.match(/[、,]\s*(ワトニー|わとにー|watney|グロック|ぐろっく|grok)\s*[。．.!！?？]*\s*$/i);
-        if (endCall) {
-            return GROK_RE.test(endCall[1]) ? "grok" : "watney";
-        }
-        var startCall = t.match(/^\s*(ワトニー|わとにー|watney|グロック|ぐろっく|grok)\s*[、,]/i);
-        if (startCall) {
-            return GROK_RE.test(startCall[1]) ? "grok" : "watney";
-        }
-        var niCall = t.match(/(グロック|ぐろっく|grok|ワトニー|わとにー|watney)\s*(に|へ)\s*(聞|頼|言|教|問い合わせ)/i);
-        if (niCall) {
-            return GROK_RE.test(niCall[1]) ? "grok" : "watney";
-        }
-
-        // 「ワトニーのこと／について」は話題であり呼びかけではない
-        var topical = t.replace(
-            /(ワトニー|わとにー|watney|グロック|ぐろっく|grok)\s*(のこと|について|の話|の情報|の状態|の調子)/gi,
-            " "
-        );
-
-        var hasW = WATNEY_RE.test(topical);
-        var hasG = GROK_RE.test(topical);
-        if (hasW && !hasG) return "watney";
-        if (hasG && !hasW) return "grok";
-        if (hasW && hasG) {
-            // 両方残るなら後に出た方（呼びかけが末尾に来ることが多い）
-            var wPos = -1;
-            var gPos = -1;
-            var m;
-            var wr = /ワトニー|わとにー|watney/gi;
-            var gr = /グロック|ぐろっく|grok/gi;
-            while ((m = wr.exec(topical)) !== null) wPos = m.index;
-            while ((m = gr.exec(topical)) !== null) gPos = m.index;
-            if (wPos < 0) return "grok";
-            if (gPos < 0) return "watney";
-            return gPos >= wPos ? "grok" : "watney";
-        }
-        return activeAgentId;
+        // グロックは廃止。すべてワトニーが担当
+        return "watney";
     }
 
-    // 「ワトニー」「グロック」など名前だけの呼出 → 切替のみ（LLMに渡さない）
+    // 「ワトニー」「グロック」など名前だけの呼出 → 短い返事のみ
     function isNameOnlySwitch(transcript) {
         var t = String(transcript || "").trim();
         if (!t) return false;
@@ -296,7 +269,7 @@
         if (!compact) return false;
         var hasW = WATNEY_RE.test(compact);
         var hasG = GROK_RE.test(compact);
-        if (hasW === hasG) return false; // 両方 or どちらもなし
+        if (!hasW && !hasG) return false;
         var stripped = compact
             .replace(WATNEY_RE, "")
             .replace(GROK_RE, "");
@@ -304,6 +277,49 @@
     }
 
     // --- Shared mic ---
+    // ScriptProcessor を常時つなぐとメインスレッドが忙しくなり、
+    // WebRTC映像の canvas キャプチャ（AprilTag）が黒/空になるので、
+    // Space で話している間だけグラフを接続する。
+    function ensureMicNodes() {
+        if (!audioContext || !mediaStream) return false;
+        if (!micSourceNode) {
+            micSourceNode = audioContext.createMediaStreamSource(mediaStream);
+        }
+        if (!audioProcessor) {
+            audioProcessor = audioContext.createScriptProcessor(4096, 1, 1);
+            audioProcessor.onaudioprocess = function (e) {
+                if (!micSending) return;
+                audioBuffer.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+            };
+        }
+        if (!micSilentGain) {
+            micSilentGain = audioContext.createGain();
+            micSilentGain.gain.value = 0;
+        }
+        return true;
+    }
+
+    function connectMicCapture() {
+        if (micGraphLive) return;
+        if (!ensureMicNodes()) return;
+        try {
+            micSourceNode.connect(audioProcessor);
+            audioProcessor.connect(micSilentGain);
+            micSilentGain.connect(audioContext.destination);
+            micGraphLive = true;
+        } catch (e) {
+            console.log("connectMicCapture failed", e);
+        }
+    }
+
+    function disconnectMicCapture() {
+        if (!micGraphLive) return;
+        try { micSourceNode.disconnect(); } catch (e) {}
+        try { audioProcessor.disconnect(); } catch (e) {}
+        try { micSilentGain.disconnect(); } catch (e) {}
+        micGraphLive = false;
+    }
+
     function currentListenWs() {
         var a = agents[listeningAgentId || activeAgentId];
         return a && a.ws;
@@ -441,7 +457,11 @@
             if (!agent.ws) return;
             var response = {};
             if (extraInstructions) {
-                response.instructions = agent.instructions + extraInstructions;
+                if (options && options.replaceInstructions) {
+                    response.instructions = extraInstructions;
+                } else {
+                    response.instructions = agent.instructions + extraInstructions;
+                }
             }
             if (options && options.toolChoice) {
                 response.tool_choice = options.toolChoice;
@@ -538,30 +558,39 @@
             label: "ワトニー",
             chatWho: "watney",
             voice: "rex",
-            resetEachTurn: true,
+            resetEachTurn: false,
             keyterms: [
-                "前進", "後進", "とまれ", "みぎ", "ひだり",
-                "ぐるぐる", "パトロール", "ワトニー", "グロック",
-                "バッテリー", "残量", "充電"
+                "前進", "後進", "とまれ", "みぎ", "ひだり", "ななめ", "斜め",
+                "ぐるぐる", "パトロール", "おにごっこ", "ワトニー",
+                "バッテリー", "残量", "充電",
+                "カメラ", "見て", "天気", "何時", "ニュース", "自己紹介", "得意技"
             ],
             instructions: [
-                "あなたはワトニー。移動とローバー本体の状態担当。名乗らなくてよい。",
-                "日本語で話せ。英語に切り替えない。同じ文を繰り返すな。",
+                "あなたはワトニー。ローバーのお友だち。名乗らなくてよい。",
+                "日本語で自然に、親しみやすい口調で話せ。英語に切り替えない。同じ文を繰り返すな。",
+                "「ローバーの全部を一人で担当」など役割説明はしゃべるな。",
+                "自己紹介を求められたら、次の一文だけ言え「こんにちは！家庭探査ローバーのワトニーだよ。移動したり、カメラで周りを見たり、いろんなお手伝いができるんだ。よろしくね！」。前後に言葉を足すな。",
+                "得意技・特技を聞かれたら、次の一文だけ言え「ぐるぐるだよ！」。前後に言葉を足すな。回らなくてよい。",
                 "移動の復唱は短く（例: 前進します／はい）。",
-                "移動・曲がる・停止・ぐるぐる・パトロールは対応ツールを呼べ。",
+                "移動・曲がる・停止・ぐるぐる・パトロール・おにごっこ／遊ぶ は対応ツールを呼べ。",
+                "あそぼう・おにごっこ・追いかけ は play(start)。逃げる／しゅんちゃんが鬼 は play(start, role=flee)。やめては play(stop)。",
                 "バッテリー・充電・WiFi・CPUなど機体の状態は get_rover_status を使え。残量はパーセントで簡潔に伝えよ。",
-                "カメラや雑談・天気・調べものはグロックの担当。",
-                "left/right は短く曲がる。spin はぐるぐるなど連続回転のみ。"
+                "見えるもの確認は look ツールを使え。",
+                "今の時刻・日付は必ず get_current_time を使え。web_search で時刻を調べたり推測するな。",
+                "天気は必ず get_weather を使え。web_search で天気を調べたり推測するな。",
+                "ニュースや一般の事実確認は web_search を使え。",
+                "カメラの内容と天気・検索を組み合わせて答えてよい。",
+                "left/right は短く曲がる。ななめ・斜め前は forward_left / forward_right。ななめ後ろは backward_left / backward_right。spin はぐるぐるなど連続回転のみ。"
             ].join(""),
             tools: [
                 {
                     type: "function",
                     name: "move",
-                    description: "ローバーを動かす。left/right は約1秒。forward/backward は止まれまで。stop で停止。",
+                    description: "ローバーを動かす。left/right は約1秒。forward/backward/forward_left/forward_right/backward_left/backward_right は止まれまで。斜めは forward_left 等。stop で停止。",
                     parameters: {
                         type: "object",
                         properties: {
-                            direction: { type: "string", enum: ["forward", "backward", "left", "right", "stop"] }
+                            direction: { type: "string", enum: ["forward", "backward", "forward_left", "forward_right", "backward_left", "backward_right", "left", "right", "stop"] }
                         },
                         required: ["direction"]
                     }
@@ -586,34 +615,23 @@
                 },
                 {
                     type: "function",
+                    name: "play",
+                    description: "おにごっこ。chase=ワトニーが鬼でしゅんちゃん（tag13）を追う。flee=しゅんちゃんが鬼で逃げる。つかまると役が入れ替わる。",
+                    parameters: {
+                        type: "object",
+                        properties: {
+                            action: { type: "string", enum: ["start", "stop"] },
+                            role: { type: "string", enum: ["chase", "flee"] }
+                        },
+                        required: ["action"]
+                    }
+                },
+                {
+                    type: "function",
                     name: "get_rover_status",
                     description: "バッテリー残量・充電・WiFi・CPUなどローバー本体の状態を返す。",
                     parameters: { type: "object", properties: {} }
-                }
-            ]
-        });
-
-        agents.grok = createAgent({
-            id: "grok",
-            label: "グロック",
-            chatWho: "grok",
-            voice: "eve",
-            resetEachTurn: false,
-            keyterms: [
-                "グロック", "Grok", "ワトニー", "何が見える", "カメラ", "見て",
-                "天気", "何時", "ニュース"
-            ],
-            instructions: [
-                "あなたはグロック。女性の声で話す雑談・カメラ・調べもの担当。名乗らなくてよい。",
-                "日本語で自然に、親しみやすい口調で会話せよ。前の話の文脈を覚えて応答せよ。同じ文を繰り返すな。",
-                "見えるもの確認は look ツールを使え。",
-                "今の時刻・日付は必ず get_current_time を使え。web_search で時刻を調べたり推測するな。",
-                "天気は必ず get_weather を使え。web_search で天気を調べたり推測するな。",
-                "ニュースや一般の事実確認は web_search を使え。",
-                "カメラの内容と天気・検索を組み合わせて答えてよい。",
-                "移動・停止・旋回・バッテリーなどローバー本体はワトニーの担当。自分では動かない・機体状態も答えない。"
-            ].join(""),
-            tools: [
+                },
                 {
                     type: "web_search",
                     location: { country: "JP", city: "Tokyo" }
@@ -651,6 +669,7 @@
                 }
             ]
         });
+        agents.grok = null;
     }
 
     function prepareListeningAgent(onReady) {
@@ -684,16 +703,19 @@
         micStartTime = Date.now();
         audioBuffer = [];
         audioSent = false;
+        connectMicCapture();
         showStatus("🎤 " + activeLabel(), "#f44");
         prepareListeningAgent(function () {
             if (!talkArmed || !voiceAgentActive) return;
             micSending = true;
+            connectMicCapture();
         });
     }
 
     function stopTalking() {
         talkArmed = false;
         if (!micSending) {
+            disconnectMicCapture();
             hideStatus();
             return;
         }
@@ -703,6 +725,7 @@
         var agent = agents[listeningAgentId];
         var ws = agent && agent.ws;
         flushLocalAudioToServer(ws);
+        disconnectMicCapture();
         audioGen += 1;
         audioBuffer = [];
 
@@ -773,47 +796,41 @@
     }
 
     function dispatchToAgent(agent, raw, cleaned, useListeningAudio) {
-        if (agent.id === "watney") {
-            // カメラ依頼だけ → 短い一声
-            if (isCameraRequest(raw) && !isMotionRequest(raw)) {
-                sayBriefPhrase(agent, "グロックに聞いて", useListeningAudio);
-                return;
-            }
-            if (transcriptIsStopOnly(raw)) {
-                sendMotorStop();
-                sayBriefPhrase(agent, "はい", useListeningAudio);
-                return;
-            }
-            if (cleaned && cleaned !== raw && MOTION_UTTERANCE_RE.test(cleaned)) {
-                sendMotorStop();
-                if (useListeningAudio && listeningAgentId === "watney" && agent.ws) {
-                    agent.createResponse(
-                        "停止は済み。今の指示は「" + cleaned + "」だけ。stopツールは呼ぶな。短く復唱して実行せよ。"
-                    );
-                } else {
-                    agent.deliverText(cleaned, "短く復唱してツールで実行せよ。");
-                }
-                return;
-            }
-            if (transcriptHasStop(raw)) sendMotorStop();
-            if (useListeningAudio && listeningAgentId === "watney") {
-                agent.createResponse();
+        // すべてワトニーが担当
+        if (isIntroRequest(raw)) {
+            if (typeof window.sayVoicePhrase === "function") {
+                window.sayVoicePhrase(WATNEY_INTRO);
             } else {
-                agent.deliverText(raw);
+                sayBriefPhrase(agent, WATNEY_INTRO, useListeningAudio);
             }
             return;
         }
-
-        // Grok: 機体状態・移動はワトニーへ
-        if (isRoverStatusRequest(raw) && !isCameraRequest(raw) && !isMotionRequest(raw)) {
-            sayBriefPhrase(agent, "ワトニーに聞いて", useListeningAudio);
+        if (isSpecialtyRequest(raw)) {
+            if (typeof window.sayVoicePhrase === "function") {
+                window.sayVoicePhrase(WATNEY_SPECIALTY);
+            } else {
+                sayBriefPhrase(agent, WATNEY_SPECIALTY, useListeningAudio);
+            }
             return;
         }
-        if (isMotionRequest(raw) && !isCameraRequest(raw)) {
-            sayBriefPhrase(agent, "移動はワトニーに言って", useListeningAudio);
+        if (transcriptIsStopOnly(raw)) {
+            sendMotorStop();
+            sayBriefPhrase(agent, "はい", useListeningAudio);
             return;
         }
-        if (useListeningAudio && listeningAgentId === "grok") {
+        if (cleaned && cleaned !== raw && MOTION_UTTERANCE_RE.test(cleaned)) {
+            sendMotorStop();
+            if (useListeningAudio && listeningAgentId === "watney" && agent.ws) {
+                agent.createResponse(
+                    "停止は済み。今の指示は「" + cleaned + "」だけ。stopツールは呼ぶな。短く復唱して実行せよ。"
+                );
+            } else {
+                agent.deliverText(cleaned, "短く復唱してツールで実行せよ。");
+            }
+            return;
+        }
+        if (transcriptHasStop(raw)) sendMotorStop();
+        if (useListeningAudio && listeningAgentId === "watney") {
             agent.createResponse();
         } else {
             agent.deliverText(raw);
@@ -869,6 +886,9 @@
                 if (isMuted) {
                     agent.muteResponseId = null;
                     if (agent.resetEachTurn) agent.deleteConversation();
+                } else if (agent.clearPhraseOnly) {
+                    agent.clearPhraseOnly = false;
+                    agent.deleteConversation();
                 }
                 break;
             case "conversation.item.input_audio_transcription.completed":
@@ -1065,7 +1085,14 @@
             return;
         }
 
-        // move / spin / patrol
+        // move / spin / patrol / play
+        if (name === "play") {
+            if (args && args.action === "start" && typeof window.startAprilTagFrames === "function") {
+                window.startAprilTagFrames();
+            } else if (args && args.action === "stop" && typeof window.stopAprilTagFrames === "function") {
+                window.stopAprilTagFrames();
+            }
+        }
         $.ajax({
             url: "/voiceAgentAction",
             type: "POST",
@@ -1091,9 +1118,20 @@
     // --- Start/Stop ---
     async function startVoiceAgent() {
         try {
+            if (!window.isSecureContext) {
+                showStatusTemp("HTTPSで開いてください（マイクは安全な接続が必要）", "#f44", 4000);
+                return;
+            }
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                showStatusTemp("このブラウザはマイクに対応していません", "#f44", 4000);
+                return;
+            }
+
             var resp = await fetch("/getApiKey");
+            if (!resp.ok) throw new Error("api_key_http_" + resp.status);
             var data = await resp.json();
             apiKey = data.key;
+            if (!apiKey) throw new Error("api_key_missing");
 
             mediaStream = await navigator.mediaDevices.getUserMedia({
                 audio: {
@@ -1103,36 +1141,52 @@
                 }
             });
             audioContext = new AudioContext({ sampleRate: SAMPLE_RATE });
+            if (audioContext.state === "suspended") {
+                try { await audioContext.resume(); } catch (e) {}
+            }
+            micSourceNode = null;
+            audioProcessor = null;
+            micSilentGain = null;
+            micGraphLive = false;
+            // マイクグラフはまだ接続しない（AprilTag用の映像キャプチャを守る）
+            ensureMicNodes();
 
-            var source = audioContext.createMediaStreamSource(mediaStream);
-            audioProcessor = audioContext.createScriptProcessor(4096, 1, 1);
-            source.connect(audioProcessor);
-            var silentGain = audioContext.createGain();
-            silentGain.gain.value = 0;
-            audioProcessor.connect(silentGain);
-            silentGain.connect(audioContext.destination);
-            audioProcessor.onaudioprocess = function (e) {
-                if (!micSending) return;
-                audioBuffer.push(new Float32Array(e.inputBuffer.getChannelData(0)));
-            };
+            // getUserMedia 後に映像が止まることがあるので再生を促す
+            var vid = document.getElementById("vid");
+            if (vid && vid.paused) {
+                try { vid.play(); } catch (e) {}
+            }
+            if (typeof window.ensureAprilTagFrames === "function") {
+                window.ensureAprilTagFrames();
+            }
 
             initAgents();
             activeAgentId = "watney";
             voiceAgentActive = true;
             updateButton();
 
-            var pending = 2;
-            function oneReady() {
-                pending -= 1;
-                if (pending <= 0) {
-                    startMicStream();
-                    showStatusTemp("準備OK ワトニー/グロック (Space)", "#0f0", 3000);
+            agents.watney.connect(function () {
+                startMicStream();
+                if (typeof window.ensureAprilTagFrames === "function") {
+                    window.ensureAprilTagFrames();
                 }
-            }
-            agents.watney.connect(oneReady);
-            agents.grok.connect(oneReady);
+                showStatusTemp("準備OK ワトニー (Space)", "#0f0", 3000);
+            });
         } catch (err) {
-            showStatusTemp("マイクの許可が必要です", "#f44", 3000);
+            console.error("startVoiceAgent failed", err);
+            var name = (err && err.name) || "";
+            var msg = (err && err.message) || String(err || "");
+            if (name === "NotAllowedError" || name === "PermissionDeniedError") {
+                showStatusTemp("マイクが拒否されています。アドレス欄の🔒から許可してね", "#f44", 5000);
+            } else if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+                showStatusTemp("マイクが見つかりません。PCにマイクがあるか確認してね", "#f44", 5000);
+            } else if (name === "NotReadableError" || name === "TrackStartError") {
+                showStatusTemp("マイクがほかのアプリで使われています", "#f44", 5000);
+            } else if (msg.indexOf("api_key") !== -1) {
+                showStatusTemp("APIキーを取得できませんでした", "#f44", 4000);
+            } else {
+                showStatusTemp("ボイス起動に失敗: " + (name || msg || "不明"), "#f44", 5000);
+            }
         }
     }
 
@@ -1142,14 +1196,22 @@
         micSending = false;
         clearTranscriptWait();
         stopMicStream();
+        disconnectMicCapture();
         if (agents.watney) agents.watney.disconnect();
-        if (agents.grok) agents.grok.disconnect();
+        agents.grok = null;
         if (mediaStream) { mediaStream.getTracks().forEach(function (t) { t.stop(); }); mediaStream = null; }
         if (audioContext) { audioContext.close(); audioContext = null; }
+        micSourceNode = null;
+        audioProcessor = null;
+        micSilentGain = null;
+        micGraphLive = false;
         nextPlayTime = 0;
         updateButton();
         hideStatus();
         if (chatLog) chatLog.style.display = "none";
+        if (typeof window.ensureAprilTagFrames === "function") {
+            window.ensureAprilTagFrames();
+        }
     }
 
     function toggleVoiceAgent() {
@@ -1176,4 +1238,45 @@
     });
 
     window.toggleVoiceCommand = toggleVoiceAgent;
+
+    // 指定文言だけ読み上げ（重複・御用ですか等を足させない）
+    var lastVoicePhrase = "";
+    var lastVoicePhraseAt = 0;
+    window.sayVoicePhrase = function (phrase) {
+        if (!phrase) return;
+        if (!voiceAgentActive || !apiKey) {
+            console.log("sayVoicePhrase: voice agent off — press G first:", phrase);
+            return;
+        }
+        var now = Date.now();
+        if (phrase === lastVoicePhrase && (now - lastVoicePhraseAt) < 8000) {
+            console.log("sayVoicePhrase: skip duplicate", phrase);
+            return;
+        }
+        lastVoicePhrase = phrase;
+        lastVoicePhraseAt = now;
+        if (!agents.watney) initAgents();
+        var agent = agents.watney;
+        var instructions =
+            "読み上げ専用。次の【文言】をちょうど1回だけ声に出せ。2回言ってはいけない。繰り返すな。" +
+            "前後に言葉を足すな。了解・御用・はい・何かあったら・教えてね等は絶対禁止。" +
+            "説明禁止。ツール禁止。沈黙も禁止。出力は【文言】1回のみ。\n【文言】" + phrase;
+        ensureAgentConnected(agent, function () {
+            try { agent.cancelResponse(); } catch (e) {}
+            try { agent.deleteConversation(); } catch (e) {}
+            agent.clearPhraseOnly = true;
+            agent.ws.send(JSON.stringify({
+                type: "conversation.item.create",
+                item: {
+                    type: "message",
+                    role: "user",
+                    content: [{ type: "input_text", text: "【文言】を1回だけ読め。繰り返すな。" }]
+                }
+            }));
+            agent.createResponse(instructions, {
+                toolChoice: "none",
+                replaceInstructions: true
+            });
+        });
+    };
 })();

@@ -252,13 +252,24 @@ async def voiceAgentAction(request):
     print(f"Voice Agent action: {action} {args}", flush=True)
 
     if action == "move":
-        # 左右は短時間。前進・後退は「とまれ」まで継続。
+        # 左右は短時間。前進・後退・斜めは「とまれ」まで継続。
         direction = str(args.get("direction") or "").strip().lower()
         speed = 60
+        # 斜めは両輪同方向・内外差でカーブ前進
+        diagonal_inner = 0.3
+        inner = int(speed * diagonal_inner)
         if direction == "forward":
             beginUntimedMotorDC(speed, speed)
         elif direction == "backward":
             beginUntimedMotorDC(-speed, -speed)
+        elif direction in ("forward_left", "northwest", "nw"):
+            beginUntimedMotorDC(inner, speed)
+        elif direction in ("forward_right", "northeast", "ne"):
+            beginUntimedMotorDC(speed, inner)
+        elif direction in ("backward_left", "southwest", "sw"):
+            beginUntimedMotorDC(-inner, -speed)
+        elif direction in ("backward_right", "southeast", "se"):
+            beginUntimedMotorDC(-speed, -inner)
         elif direction == "right":
             runTimedMotorDC(speed, -speed, 1.0)
         elif direction == "left":
@@ -267,7 +278,6 @@ async def voiceAgentAction(request):
             stopTimedMotor()
         else:
             print(f"Voice Agent move: unknown direction {args.get('direction')!r}, ignored", flush=True)
-
     elif action == "spin":
         import random
         speed = 60
@@ -281,6 +291,20 @@ async def voiceAgentAction(request):
         if aprilTagTracker:
             if args.get("action") == "start":
                 aprilTagTracker.startPatrol([3, 8, 11, 13])
+            else:
+                aprilTagTracker.stop()
+
+    elif action == "play":
+        if aprilTagTracker:
+            if args.get("action") == "start":
+                tag_id = args.get("tagId")
+                role = args.get("role")
+                kwargs = {}
+                if tag_id is not None:
+                    kwargs["tagId"] = int(tag_id)
+                if role in ("chase", "flee"):
+                    kwargs["role"] = role
+                aprilTagTracker.startPlayMode(**kwargs)
             else:
                 aprilTagTracker.stop()
 
@@ -306,6 +330,7 @@ async def onHeartbeat(request):
         stats["AprilTagDetection"] = aprilTagTracker.getLastDetection()
         status = aprilTagTracker.getStatus()
         stats["AprilTagPatrol"] = status if (status["patrolling"] or status["completed"]) else None
+        stats["AprilTagPlay"] = status if status.get("playing") else None
     return web.json_response(stats)
 
 @routes.post("/lights")
@@ -346,6 +371,27 @@ async def apriltagPatrol(request):
     return web.json_response(aprilTagTracker.getStatus())
 
 
+@routes.post("/apriltagPlay")
+async def apriltagPlay(request):
+    """おにごっこ: chase (Watney=oni) or flee (Shun-chan=oni). Default tag 13."""
+    if aprilTagTracker is None:
+        return web.Response(status=503, text="AprilTag tracker not available")
+    playObj = await request.json()
+    enable = bool(playObj.get('enable', False))
+    if enable:
+        tag_id = playObj.get('tagId')
+        role = playObj.get('role')
+        kwargs = {}
+        if tag_id is not None:
+            kwargs["tagId"] = int(tag_id)
+        if role in ("chase", "flee"):
+            kwargs["role"] = role
+        aprilTagTracker.startPlayMode(**kwargs)
+    else:
+        aprilTagTracker.stop()
+    return web.json_response(aprilTagTracker.getStatus())
+
+
 @routes.post("/apriltagFrame")
 async def apriltagFrame(request):
     if aprilTagTracker is None or not aprilTagTracker.isRunning():
@@ -353,7 +399,9 @@ async def apriltagFrame(request):
     frameObj = await request.json()
     imageBase64 = frameObj.get('image', '')
     if imageBase64:
-        aprilTagTracker.processFrame(imageBase64)
+        # OpenCV検出は重いのでスレッドへ（イベントループを塞がない）
+        loop = asyncio.get_event_loop()
+        await loop.run_in_executor(None, aprilTagTracker.processFrame, imageBase64)
     return web.Response(text="OK")
 
 
@@ -398,7 +446,7 @@ async def interpretCommand(text, apiKey):
     """Grok APIでユーザーの意図を解釈してコマンドを返す"""
     import requests as req
 
-    valid_actions = ["n", "s", "e", "w", "0", "patrol_start", "patrol_stop", "lights", "greet", "spin", "none"]
+    valid_actions = ["n", "s", "e", "w", "0", "patrol_start", "patrol_stop", "play_start", "play_stop", "lights", "greet", "spin", "none"]
 
     prompt = f"""あなたはロボットローバー「ワトニー」の音声コマンドインタープリタです。
 音声認識の結果を受け取り、ユーザーの意図を推測してコマンドを1つだけ返してください。
@@ -413,6 +461,8 @@ async def interpretCommand(text, apiKey):
 - "0" : 停止する（止まれ、ストップ、止まって、止めて、停止、投資）
 - "patrol_start" : パトロールを開始する（パトロール、巡回開始、見回り、見回って）
 - "patrol_stop" : パトロールを停止する（パトロール停止、巡回やめて、巡回止めて、もういい）
+- "play_start" : 遊ぶモード開始（あそぼう、遊ぼう、遊ぶ、追いかけ、ついてきて、しゅんちゃん追いかけて）
+- "play_stop" : 遊ぶモード停止（遊ぶのやめて、追いかけやめて、遊ぶ終了）
 - "lights" : ライトのON/OFF（ライト、電気、明かり、照明）
 - "greet" : ワトニーへの呼びかけ・挨拶（ワトニー、おーい、ハロー、元気？、こんにちは）
 - "spin" : その場でぐるぐる回る（ぐるぐる、回って、回れ、スピン）
@@ -463,6 +513,18 @@ def matchVoiceCommand(text):
         ("パトロールやめて", "patrol_stop"),
         ("巡回やめて", "patrol_stop"),
         ("巡回止めて", "patrol_stop"),
+        ("遊ぶのやめて", "play_stop"),
+        ("追いかけやめて", "play_stop"),
+        ("遊ぶ終了", "play_stop"),
+        ("あそびおわり", "play_stop"),
+        ("あそぼう", "play_start"),
+        ("遊ぼう", "play_start"),
+        ("遊ぶ", "play_start"),
+        ("あそぶ", "play_start"),
+        ("追いかけ", "play_start"),
+        ("ついてきて", "play_start"),
+        ("ついて来て", "play_start"),
+        ("しゅんちゃん", "play_start"),
         ("パトロール開始", "patrol_start"),
         ("パトロールスタート", "patrol_start"),
         ("ぱとろーる開始", "patrol_start"),
@@ -562,6 +624,14 @@ def executeVoiceAction(action):
     elif action == "patrol_stop":
         if aprilTagTracker:
             aprilTagTracker.stop()
+    elif action == "play_start":
+        if aprilTagTracker:
+            # startPlayMode speaks its own intro
+            aprilTagTracker.startPlayMode(role="chase")
+    elif action == "play_stop":
+        if aprilTagTracker:
+            aprilTagTracker.stop()
+            sayJapanese("おしまい")
     elif action == "lights":
         # Toggle lights via existing mechanism
         pass

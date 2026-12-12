@@ -18,8 +18,8 @@
     <script type="text/javascript" src="js/janus.js"></script>
     <script type="text/javascript" src="js/watney_janus.js"></script>
     <script type="text/javascript" src="js/watney.js"></script>
-    <script type="text/javascript" src="js/gamepad.js?v=4"></script>
-    <script type="text/javascript" src="js/voice_agent.js"></script>
+    <script type="text/javascript" src="js/gamepad.js?v=10"></script>
+    <script type="text/javascript" src="js/voice_agent.js?v=17"></script>
 </head>
 
 <body style="margin: 0; background-color: black">
@@ -42,6 +42,9 @@
             </div>
             <div id="voiceCommandButton" title="Voice Agent (G)" class="wButton" onclick="toggleVoiceCommand()">
                 <i class="material-icons" style="font-size:16px;width:20px;text-align:center;">hearing_disabled</i>
+            </div>
+            <div id="playModeButton" title="おにごっこ — ワトニーが鬼 (P)" class="wButton" onclick="toggleAprilTagPlay()">
+                <i class="material-icons">pets</i>
             </div>
             <div id="volumeSlider" class="wButton noHover" title="Remote Volume (-/+)">
                 <i class="material-icons">
@@ -80,6 +83,7 @@
     G: Voice Agent on/off (Grok)
     Space: Push-to-talk (Voice Agent)
     L: Headlights
+    P: Play mode (follow AprilTag 13)
 
 PS4 Controller:
     Left stick: move the rover
@@ -87,7 +91,8 @@ PS4 Controller:
     L1: slow movement
     X button: Headlights
     Triangle: AprilTag tracking on/off
-    Circle: AprilTag patrol on/off</pre>
+    Circle: AprilTag patrol on/off
+    Square: Play mode (follow tag 13)</pre>
     </div>
     <div id="wifiInfo" tabindex="-1">
         <div>
