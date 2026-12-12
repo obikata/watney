@@ -1145,8 +1145,8 @@
             });
             return;
         }
+
         // move / spin / patrol
-        }
         $.ajax({
             url: "/voiceAgentAction",
             type: "POST",
