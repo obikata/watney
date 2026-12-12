@@ -176,24 +176,48 @@ async def voiceAgentLook(request):
     obj = await request.json()
     image_base64 = obj.get("image", "")
     question = obj.get("question", "何が見える？")
+    lang = (obj.get("lang") or "ja").lower()
+    if lang.startswith("jp"):
+        lang = "ja"
+    elif lang.startswith("cn"):
+        lang = "zh"
 
-    import re as _re
-
-    def looks_chinese(text):
-        if _re.search(r"[吗吧呢您啥]|什么|怎么|看见|一起玩|要不要|这是|那个|好玩|可以", text):
-            return True
-        kana = len(_re.findall(r"[\u3040-\u30ff]", text))
-        han = len(_re.findall(r"[\u4e00-\u9fff]", text))
-        return han >= 3 and kana == 0
-
-    prompt = (
-        "You are Watney, a Japanese-speaking robot rover for a child in Japan. "
-        "Reply ONLY in Japanese. Never use Chinese. Never use English. "
-        "Name what you see in one short Japanese phrase, then one playful suggestion. "
-        "Under 40 Japanese characters. Prefer hiragana. "
-        "Examples: コップがあるよ。おちゃのむ？ / ぬいぐるみだ！いっしょにあそぼ？ "
-        f"User question: {question}"
-    )
+    lang_prompts = {
+        "ja": {
+            "system": "出力は必ず日本語のみ。他言語禁止。ひらがな多めの話し言葉で。",
+            "prompt": (
+                "You are Watney. Reply ONLY in Japanese. "
+                "Name what you see briefly, then one playful suggestion. Prefer hiragana. "
+            ),
+            "fallback": "なにかみえるよ。いっしょにあそぼ？",
+        },
+        "en": {
+            "system": "Reply ONLY in English. Short playful spoken style.",
+            "prompt": (
+                "You are Watney. Reply ONLY in English. "
+                "Name what you see briefly, then one playful suggestion. "
+            ),
+            "fallback": "I see something! Want to play?",
+        },
+        "ko": {
+            "system": "반드시 한국어만 출력. 다른 언어 금지. 짧은 말투.",
+            "prompt": (
+                "You are Watney. Reply ONLY in Korean. "
+                "Name what you see briefly, then one playful suggestion. "
+            ),
+            "fallback": "뭔가 보여! 같이 놀까?",
+        },
+        "zh": {
+            "system": "必须只用中文输出。禁止其他语言。口语短句。",
+            "prompt": (
+                "You are Watney. Reply ONLY in Chinese. "
+                "Name what you see briefly, then one playful suggestion. "
+            ),
+            "fallback": "我看见东西了！一起玩吗？",
+        },
+    }
+    lp = lang_prompts.get(lang, lang_prompts["ja"])
+    prompt = lp["prompt"] + f"User question: {question}"
 
     try:
         resp = req.post(
@@ -207,7 +231,7 @@ async def voiceAgentLook(request):
                 "messages": [
                     {
                         "role": "system",
-                        "content": "出力は必ず日本語のみ。中国語・英語は禁止。ひらがな多めの話し言葉で。"
+                        "content": lp["system"]
                     },
                     {
                         "role": "user",
@@ -223,10 +247,9 @@ async def voiceAgentLook(request):
         )
         result = resp.json()
         description = result["choices"][0]["message"]["content"].strip()
-        if looks_chinese(description):
-            print(f"Vision Chinese blocked: '{description}'", flush=True)
-            description = "なにかみえるよ。いっしょにあそぼ？"
-        print(f"Vision: '{description}'", flush=True)
+        if not description:
+            description = lp["fallback"]
+        print(f"Vision({lang}): '{description}'", flush=True)
         return web.json_response({"description": description})
     except Exception as e:
         print(f"Vision error: {e}", flush=True)
