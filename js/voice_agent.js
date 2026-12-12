@@ -561,7 +561,7 @@
             resetEachTurn: false,
             keyterms: [
                 "前進", "後進", "とまれ", "みぎ", "ひだり", "ななめ", "斜め",
-                "ぐるぐる", "パトロール", "ワトニー",
+                "ぐるぐる", "パトロール", "おにごっこ", "ワトニー",
                 "バッテリー", "残量", "充電",
                 "カメラ", "見て", "天気", "何時", "ニュース", "自己紹介", "得意技"
             ],
@@ -572,8 +572,8 @@
                 "自己紹介を求められたら、次の一文だけ言え「こんにちは！家庭探査ローバーのワトニーだよ。移動したり、カメラで周りを見たり、いろんなお手伝いができるんだ。よろしくね！」。前後に言葉を足すな。",
                 "得意技・特技を聞かれたら、次の一文だけ言え「ぐるぐるだよ！」。前後に言葉を足すな。回らなくてよい。",
                 "移動の復唱は短く（例: 前進します／はい）。",
-                "移動・曲がる・停止・ぐるぐる・パトロール は対応ツールを呼べ。",
-                "",
+                "移動・曲がる・停止・ぐるぐる・パトロール・おにごっこ／遊ぶ は対応ツールを呼べ。",
+                "あそぼう・おにごっこ・追いかけ は play(start)。逃げる／しゅんちゃんが鬼 は play(start, role=flee)。やめては play(stop)。",
                 "バッテリー・充電・WiFi・CPUなど機体の状態は get_rover_status を使え。残量はパーセントで簡潔に伝えよ。",
                 "見えるもの確認は look ツールを使え。",
                 "今の時刻・日付は必ず get_current_time を使え。web_search で時刻を調べたり推測するな。",
@@ -613,6 +613,16 @@
                         required: ["action"]
                     }
                 },
+                {
+                    type: "function",
+                    name: "play",
+                    description: "おにごっこ。chase=ワトニーが鬼でしゅんちゃん（tag13）を追う。flee=しゅんちゃんが鬼で逃げる。つかまると役が入れ替わる。",
+                    parameters: {
+                        type: "object",
+                        properties: {
+                            action: { type: "string", enum: ["start", "stop"] },
+                            role: { type: "string", enum: ["chase", "flee"] }
+                        },
                         required: ["action"]
                     }
                 },
@@ -1074,7 +1084,14 @@
             }
             return;
         }
-        // move / spin / patrol
+
+        // move / spin / patrol / play
+        if (name === "play") {
+            if (args && args.action === "start" && typeof window.startAprilTagFrames === "function") {
+                window.startAprilTagFrames();
+            } else if (args && args.action === "stop" && typeof window.stopAprilTagFrames === "function") {
+                window.stopAprilTagFrames();
+            }
         }
         $.ajax({
             url: "/voiceAgentAction",
