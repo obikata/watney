@@ -987,10 +987,25 @@
     }
 
 
+    function looksChineseText(text) {
+        if (!text) return false;
+        if (/[吗吧呢您啥]|什么|怎么|看见|一起玩|要不要|这是|那个|好玩|可以/.test(text)) return true;
+        var kana = (text.match(/[\u3040-\u30ff]/g) || []).length;
+        var han = (text.match(/[\u4e00-\u9fff]/g) || []).length;
+        return han >= 3 && kana === 0;
+    }
+
     function captureLookSuggestion(question, done) {
         var video = document.getElementById("vid");
         if (!video || video.videoWidth <= 0) {
             done({ description: "カメラがない" });
+            return;
+        }
+        if (isClientOrServerMoving()) {
+            done({
+                description: "うごいているから今はとれないよ。止まってから見てね",
+                skipped: true
+            });
             return;
         }
         try {
@@ -998,19 +1013,80 @@
             canvas.width = 640; canvas.height = 480;
             canvas.getContext("2d").drawImage(video, 0, 0, 640, 480);
             var base64 = canvas.toDataURL("image/jpeg", 0.8).split(",")[1];
-            $.ajax({
-                url: "/voiceAgentLook",
-                type: "POST",
-                data: JSON.stringify({ image: base64, question: question || "何が見える？提案して" }),
-                contentType: "application/json",
-                dataType: "json"
-            }).done(function (data) {
-                done({ description: (data && data.description) || "よく見えない", skipped: !!(data && data.skipped) });
-            }).fail(function () {
-                done({ description: "よく見えなかった" });
+            var q = question || "何が見える？提案して";
+
+            // Pi 側 DNS が不安定なことがあるので、ブラウザから Vision を呼ぶ
+            function viaBrowser() {
+                if (!apiKey) return Promise.reject(new Error("no_api_key"));
+                var prompt =
+                    "You are Watney, a Japanese-speaking robot rover for a child in Japan. "
+                    + "Reply ONLY in Japanese. Never use Chinese. Never use English. "
+                    + "Name what you see in one short Japanese phrase, then one playful suggestion. "
+                    + "Under 40 Japanese characters. Prefer hiragana. "
+                    + "Examples: コップがあるよ。おちゃのむ？ / ぬいぐるみだ！いっしょにあそぼ？ "
+                    + "User question: " + q;
+                return fetch("https://api.x.ai/v1/chat/completions", {
+                    method: "POST",
+                    headers: {
+                        "Authorization": "Bearer " + apiKey,
+                        "Content-Type": "application/json"
+                    },
+                    body: JSON.stringify({
+                        model: "grok-4-fast",
+                        messages: [
+                            {
+                                role: "system",
+                                content: "出力は必ず日本語のみ。中国語・英語は禁止。ひらがな多めの話し言葉で。"
+                            },
+                            {
+                                role: "user",
+                                content: [
+                                    { type: "image_url", image_url: { url: "data:image/jpeg;base64," + base64 } },
+                                    { type: "text", text: prompt }
+                                ]
+                            }
+                        ],
+                        temperature: 0.4
+                    })
+                }).then(function (res) {
+                    if (!res.ok) throw new Error("vision_http_" + res.status);
+                    return res.json();
+                }).then(function (result) {
+                    var description = (((result || {}).choices || [])[0] || {}).message;
+                    description = description && description.content ? String(description.content).trim() : "";
+                    if (!description || looksChineseText(description)) {
+                        description = "なにかみえるよ。いっしょにあそぼ？";
+                    }
+                    return { description: description };
+                });
+            }
+
+            function viaServer() {
+                return fetch("/voiceAgentLook", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ image: base64, question: q })
+                }).then(function (res) {
+                    if (!res.ok) throw new Error("look_http_" + res.status);
+                    return res.json();
+                }).then(function (data) {
+                    return {
+                        description: (data && data.description) || "いまうまく見えなかったよ",
+                        skipped: !!(data && data.skipped)
+                    };
+                });
+            }
+
+            viaBrowser().catch(function (err) {
+                console.warn("browser vision failed, fallback to server", err);
+                return viaServer();
+            }).then(function (payload) {
+                done(payload);
+            }).catch(function () {
+                done({ description: "いまうまく見えなかったよ" });
             });
         } catch (e) {
-            done({ description: "よく見えなかった" });
+            done({ description: "いまうまく見えなかったよ" });
         }
     }
 
@@ -1119,23 +1195,11 @@
                         output: JSON.stringify(payload)
                     }
                 }));
-                // LLMの無言フォローを避け、提案文を直接読み上げる
-                agent.pendingMute = true;
-                agent.ws.send(JSON.stringify({
-                    type: "response.create",
-                    response: { tools: [] }
-                }));
-                var line = payload.description || "よく見えない";
+                // 無音の response.create は sayVoicePhrase と競合するので使わない
+                var line = payload.description || "いまうまく見えなかったよ";
                 if (typeof window.sayVoicePhrase === "function") {
                     window.sayVoicePhrase(line);
                 }
-            }
-            if (isClientOrServerMoving()) {
-                finishLook({
-                    description: "うごいているから今はとれないよ。止まってから見てね",
-                    skipped: true
-                });
-                return;
             }
             captureLookSuggestion(args.question || "何が見える？提案して", function (payload) {
                 finishLook(payload);
