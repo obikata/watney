@@ -252,13 +252,24 @@ async def voiceAgentAction(request):
     print(f"Voice Agent action: {action} {args}", flush=True)
 
     if action == "move":
-        # 左右は短時間。前進・後退は「とまれ」まで継続。
+        # 左右は短時間。前進・後退・斜めは「とまれ」まで継続。
         direction = str(args.get("direction") or "").strip().lower()
         speed = 60
+        # 斜めは両輪同方向・内外差でカーブ前進
+        diagonal_inner = 0.3
+        inner = int(speed * diagonal_inner)
         if direction == "forward":
             beginUntimedMotorDC(speed, speed)
         elif direction == "backward":
             beginUntimedMotorDC(-speed, -speed)
+        elif direction in ("forward_left", "northwest", "nw"):
+            beginUntimedMotorDC(inner, speed)
+        elif direction in ("forward_right", "northeast", "ne"):
+            beginUntimedMotorDC(speed, inner)
+        elif direction in ("backward_left", "southwest", "sw"):
+            beginUntimedMotorDC(-inner, -speed)
+        elif direction in ("backward_right", "southeast", "se"):
+            beginUntimedMotorDC(-speed, -inner)
         elif direction == "right":
             runTimedMotorDC(speed, -speed, 1.0)
         elif direction == "left":
@@ -267,7 +278,6 @@ async def voiceAgentAction(request):
             stopTimedMotor()
         else:
             print(f"Voice Agent move: unknown direction {args.get('direction')!r}, ignored", flush=True)
-
     elif action == "spin":
         import random
         speed = 60
